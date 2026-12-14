@@ -12,7 +12,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Generate project
         working-directory: ios
         run: |
@@ -32,7 +32,7 @@ jobs:
           test -x Payload/ChristmasRepo.app/ChristmasRepo
           /usr/bin/zip -qr "$GITHUB_WORKSPACE/ChristmasRepo.ipa" Payload
           unzip -tq "$GITHUB_WORKSPACE/ChristmasRepo.ipa"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ChristmasRepo-iPhone
           path: ChristmasRepo.ipa
