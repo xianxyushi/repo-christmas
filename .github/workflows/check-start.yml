@@ -1,0 +1,10 @@
+name: Check runner startup
+on:
+  push:
+    branches: [diagnose-actions-start]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Runner started"
