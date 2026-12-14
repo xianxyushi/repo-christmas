@@ -1,0 +1,25 @@
+workflows:
+  iphone-test:
+    name: Christmas hunt for iPhone
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build and verify device IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/ios"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          work="$(mktemp -d)"
+          xcodebuild -project ChristmasRepo.xcodeproj -target ChristmasRepo -configuration Release -sdk iphoneos ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$work/products" build
+          mkdir -p "$work/Payload" "$CM_BUILD_DIR/artifacts"
+          ditto "$work/products/ChristmasRepo.app" "$work/Payload/ChristmasRepo.app"
+          cd "$work"
+          plutil -lint Payload/ChristmasRepo.app/Info.plist
+          xcrun lipo -verify_arch arm64 Payload/ChristmasRepo.app/ChristmasRepo
+          /usr/bin/zip -qr "$CM_BUILD_DIR/artifacts/ChristmasRepo.ipa" Payload
+          unzip -tq "$CM_BUILD_DIR/artifacts/ChristmasRepo.ipa"
+    artifacts:
+      - artifacts/ChristmasRepo.ipa
