@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover"><title>Я.Е.Ь.О.</title>
+<link rel="stylesheet" href="style.css">
+<main><small>Новогодняя смена</small><h1>Я.Е.Ь.О.</h1>
+<p id="intro"></p><button id="start">Начать смену</button> <button id="camera">Проверить камеру</button>
+<video id="video" muted playsinline hidden></video><p id="diagnosis" role="status"></p></main>
+<section id="hud" hidden><div id="boxes"></div><header><span id="status"></span> <b id="score"></b> <span id="fps"></span></header>
+<nav><button id="tablet">Карта</button><button id="collect" hidden>Подтвердить находку</button><button id="exit">Выход</button></nav>
+<aside id="panel" hidden><h2>План квартиры</h2><canvas id="map" width="640" height="360"></canvas></aside>
+<details id="editor" hidden><summary>Редактор</summary><div>
+<button id="origin">Закрепить начало</button><button id="corner">Отметить угол комнаты</button><button id="room">Замкнуть комнату</button>
+<label>Ширина × высота × глубина, м <input id="size" value="0.3 0.2 0.2"></label>
+<label>Стоимость <input id="price" type="number" value="2500" min="1"></label>
+<button id="place">Тайник в 0,5 м перед камерой</button></div></details><output id="message"></output></section>
+<section id="config" hidden><h2>Конфигурация уровня</h2><p>Координаты и размеры в метрах. Квота в игровых долларах. Изменения применяются перед входом в AR.</p><textarea id="json" spellcheck="false"></textarea><p><button id="save">Применить JSON</button> <button id="reset">Начать раунд заново</button></p><output id="result"></output></section>
+<script type="module" src="app.mjs"></script></html>

@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {bounds,contains,validate} from './geometry.mjs';
+const l=JSON.parse(readFileSync(new URL('./test-level.json',import.meta.url)));
+const identity=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];
+const proj=[1,0,0,0,0,1,0,0,0,0,-1.02,-1,0,0,-.202,0];
+const box=(x,z)=>bounds({position:[x,0,z],size:[.2,.2,.2],yaw:0},identity,proj);
+test('room isolation and quota',()=>{validate(l);assert.ok(contains(l.rooms[0].polygonXZ,0,0));assert.ok(!contains(l.rooms[1].polygonXZ,0,0));assert.throws(()=>validate({...l,quota:6001}))});
+test('projection, distance and clipping',()=>{assert.equal(box(0,1),null);assert.equal(box(3,-1),null);assert.ok(box(0,-1)[2]>box(0,-2)[2]);assert.ok(box(0,-.12).every(n=>Number.isFinite(n)&&n>=0&&n<=1))});

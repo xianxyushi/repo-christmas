@@ -1,0 +1,19 @@
+name: ChristmasRepo
+options:
+  bundleIdPrefix: local.christmas
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ChristmasRepo:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.christmas.repo.spike
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 0.1.0

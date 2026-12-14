@@ -1,0 +1,39 @@
+name: Build iPhone test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/iphone.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project
+        working-directory: ios
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build for physical iPhone
+        working-directory: ios
+        run: |
+          xcodebuild -project ChristmasRepo.xcodeproj -target ChristmasRepo -configuration Release -sdk iphoneos ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/iphone-app" build
+      - name: Package unsigned IPA for local signing
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          ditto "$RUNNER_TEMP/iphone-app/ChristmasRepo.app" "$RUNNER_TEMP/package/Payload/ChristmasRepo.app"
+          cd "$RUNNER_TEMP/package"
+          plutil -lint Payload/ChristmasRepo.app/Info.plist
+          test -x Payload/ChristmasRepo.app/ChristmasRepo
+          /usr/bin/zip -qr "$GITHUB_WORKSPACE/ChristmasRepo.ipa" Payload
+          unzip -tq "$GITHUB_WORKSPACE/ChristmasRepo.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChristmasRepo-iPhone
+          path: ChristmasRepo.ipa
+          if-no-files-found: error
