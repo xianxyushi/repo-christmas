@@ -8,6 +8,29 @@ final class ScannerLens: MTKView {
     var available:Bool { pipeline != nil && cache != nil && queue != nil }
     var effects = SIMD3<Float>.zero
     var floorLevel:Float?
+    var openings:[SIMD4<Float>]=[]
+    // Bounds of observed planar surfaces, in world space. Discard old data each frame.
+    private func blockers(_ frame:ARFrame)->[SIMD4<Float>] {
+        let eye=frame.camera.transform.columns.3
+        var output:[SIMD4<Float>]=[]
+        let planes=frame.anchors.compactMap{$0 as? ARPlaneAnchor}.filter{
+            $0.planeExtent.width>0.18 && $0.planeExtent.height>0.18
+        }.sorted{
+            simd_distance_squared($0.transform.columns.3,eye)<simd_distance_squared($1.transform.columns.3,eye)
+        }
+        for plane in planes {
+            let center=plane.transform*SIMD4(plane.center,1)
+            if plane.alignment == .horizontal && center.y<(floorLevel ?? 0)+0.10 {continue}
+            let extent=plane.planeExtent
+            let rotation=simd_quatf(angle:extent.rotationOnYAxis,axis:SIMD3<Float>(0,1,0))
+            let basis=plane.transform*simd_float4x4(rotation)
+            var x=basis.columns.0,z=basis.columns.2
+            x.w=extent.width*0.47;z.w=extent.height*0.47
+            output.append(center);output.append(x);output.append(z)
+            if output.count==24 {break}
+        }
+        return output
+    }
     var corners:[SIMD2<Float>]=[]
     private let slots=DispatchSemaphore(value:2)
     init(){
@@ -73,11 +96,15 @@ final class ScannerLens: MTKView {
         uniforms.append(origin)
         uniforms.append(ray(1,1)-origin)
         uniforms.append(ray(-1,-1)-origin)
-        uniforms.append(SIMD4(floorLevel ?? 0,Float(count),depth == nil ? 0 : 1,0))
+        let surfaces = depth == nil && count>=3 ? blockers(frame) : []
+        uniforms.append(SIMD4(floorLevel ?? 0,Float(count),depth == nil ? 0 : 1,Float(openings.count)))
+        uniforms.append(SIMD4<Float>(Float(surfaces.count/3),0,0,0))
         for i in 0..<count {
             let a=corners[i], b=corners[(i+1)%count]
             uniforms.append(SIMD4(a.x,a.y,b.x-a.x,b.y-a.y))
         }
+        uniforms.append(contentsOf:openings)
+        uniforms.append(contentsOf:surfaces)
         encoder.setRenderPipelineState(pipeline)
         for i in 0...1 {encoder.setFragmentTexture(CVMetalTextureGetTexture(refs[i]),index:i)}
         uniforms.withUnsafeBufferPointer{encoder.setFragmentBytes($0.baseAddress!,length:$0.count*16,index:0)}
@@ -123,7 +150,7 @@ fragment float4 scannerFragment(V v [[stage_in]],texture2d<float> y [[texture(0)
         float3 d=u[5].xyz+baseCoord.x*u[6].xyz+baseCoord.y*u[7].xyz;
         float wall=100.,along=0.;
         for(int i=0;i<n;++i){
-            float2 a=u[9+i].xy-eye.xz,e=u[9+i].zw;
+            float2 a=u[10+i].xy-eye.xz,e=u[10+i].zw;
             float denom=d.x*e.y-d.z*e.x;
             if(abs(denom)<.00001)continue;
             float dist=(a.x*e.y-a.y*e.x)/denom;
@@ -135,11 +162,47 @@ fragment float4 scannerFragment(V v [[stage_in]],texture2d<float> y [[texture(0)
         float3 p=eye+t*d;
         float h=p.y-u[8].x;
         if(t>.08 && t<8. && h>=-.005 && h<2.8){
-            float mask=u[8].z>0. ? 1.-smoothstep(.075,.21,abs(depth.sample(s,uv,level(0.)).r-t)) : .32;
+            float mask=.40;
+            int doors=int(u[8].w);
+            if(wall<=ground){
+                for(int j=0;j<doors;++j){
+                    float4 opening=u[10+n+j];
+                    float outside=max(distance(p.xz,opening.xy)-opening.z,h-opening.w);
+                    mask*=smoothstep(0.,.025,outside);
+                }
+            }
+            if(u[8].z>0.) {
+                float observed=depth.sample(s,uv,level(0.)).r;
+                mask*=(isfinite(observed) && observed>0.) ? 2.5*(1.-smoothstep(.075,.21,abs(observed-t))) : 0.;
+            } else {
+                for(int j=0;j<int(u[9].x);++j){
+                    int k=10+n+doors+3*j;
+                    float4 axisX=u[k+1],axisZ=u[k+2];
+                    float3 normal=cross(axisX.xyz,axisZ.xyz);
+                    float3 delta=u[k].xyz-eye;
+                    float cosine=dot(normal,d);
+                    if(abs(cosine)<.001)continue;
+                    float hit=dot(normal,delta)/cosine;
+                    if(hit<.02 || hit>=t-.08)continue;
+                    float3 local=hit*d-delta;
+                    float edge=max(abs(dot(local,axisX.xyz))-axisX.w,abs(dot(local,axisZ.xyz))-axisZ.w);
+                    mask*=smoothstep(-.02,.04,edge);
+                }
+            }
             float2 tile=ground<wall ? p.xz/.62 : float2(along/.85,h/1.1);
             float2 border=abs(fract(tile+.5)-.5);
             float seam=1.-smoothstep(.003,.011+t*.002,min(border.x,border.y));
-            float3 material=rgb*float3(.82,.88,1.08)*(1.-.49*seam);
+            float2 cell=floor(tile);
+            float wear=fract(sin(dot(cell,float2(17.2,45.1)))*283.7);
+            float bolt=1.-smoothstep(.009,.015+t*.001,length(border-.046));
+            float3 material=rgb*float3(.82,.88,1.08)*(.94+.09*wear-.49*seam-.40*bolt);
+            float bevel=1.-smoothstep(.001,.006,abs(min(border.x,border.y)-.016));
+            material+=float3(.058,.071,.089)*bevel;
+            if(wall<=ground){
+                material*=.74+.26*smoothstep(.04,.48,h);
+                float lamp=(1.-smoothstep(.012,.024,abs(h-1.42)))*(1.-smoothstep(.09,.10,abs(fract(along/2.55)-.5)));
+                material+=lamp*float3(1.,.51,.07);
+            }
             if(wall<=ground && h<.18){
                 material*=.52;
                 float stripe=smoothstep(.46,.51,fract((along+h)*4.));

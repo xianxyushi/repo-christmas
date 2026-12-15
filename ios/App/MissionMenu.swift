@@ -117,7 +117,7 @@ final class MissionMenu:UIView {
         dim.isHidden = !settings;scenery.isHidden=settings;fade.isHidden=settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : "Я.Е.Ь.О."
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.4.0"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.4.1"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link("▸  ГРАФИКА"){}
