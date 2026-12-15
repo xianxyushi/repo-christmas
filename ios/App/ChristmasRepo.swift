@@ -70,7 +70,7 @@ private enum Adjustment: Int, CaseIterable {
 
     var label: String {
         switch self {
-        case .distance: return "Дальше"
+        case .distance: return "Дальность"
         case .horizontal: return "Вбок"
         case .vertical: return "Вверх"
         case .width: return "Ширина"
@@ -81,10 +81,14 @@ private enum Adjustment: Int, CaseIterable {
 
     var range: ClosedRange<Float> {
         switch self {
-        case .distance: return 0.15...5
+        case .distance: return 0.10...1.50
         case .horizontal, .vertical: return -1.5...1.5
-        case .width, .height, .depth: return 0.05...2
+        case .width, .height, .depth: return 0.01...0.40
         }
+    }
+
+    func clamp(_ value: Float) -> Float {
+        min(max(value, range.lowerBound), range.upperBound)
     }
 
     var changesPosition: Bool { rawValue < Self.width.rawValue }
@@ -108,6 +112,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private let place = UIButton(type: .system)
     private let choose = UIButton(type: .system)
     private let assign = UIButton(type: .system)
+    private let floorButton = UIButton(type: .system)
     private let corner = UIButton(type: .system)
     private let finishRoom = UIButton(type: .system)
     private let undo = UIButton(type: .system)
@@ -116,6 +121,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var rooms: [Room] = []
     private var caches: [Cache] = []
     private var draft: [SIMD3<Float>] = []
+    private var floorHeight: Float?
     private var selectedID: UUID?
     private var placing = true
     private var distance: Float = 0.8
@@ -188,7 +194,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
         button(place, "Поставить", #selector(placeCache))
         button(choose, "Список тайников", #selector(chooseCache))
         button(assign, "Комната", #selector(assignRoom))
-        button(corner, "Отметить угол пола", #selector(addCorner))
+        button(floorButton, "Задать пол", #selector(setFloor))
+        button(corner, "Отметить точку границы", #selector(addCorner))
         button(finishRoom, "Готово", #selector(addRoom))
         button(undo, "Убрать угол", #selector(removeCorner))
         button(save, "Сохранить уровень", #selector(saveLevel))
@@ -202,7 +209,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         slider.addTarget(self, action: #selector(changeAdjustment), for: .valueChanged)
         slider.accessibilityLabel = "Значение параметра"
         configure(cacheControls, with: [choose, setting, sliderLabel, slider, stack([place, assign])])
-        configure(roomControls, with: [corner, stack([undo, finishRoom])])
+        configure(roomControls, with: [floorButton, corner, stack([undo, finishRoom])])
         configure(panel, with: [section, cacheControls, roomControls, stack([save, reset])])
         panel.isLayoutMarginsRelativeArrangement = true
         panel.directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
@@ -273,7 +280,13 @@ final class HuntController: UIViewController, ARSessionDelegate {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 rooms = level.rooms
-                caches = level.caches
+                caches = level.caches.map { cache in
+                    var adjusted = cache
+                    adjusted.size = SIMD3(Adjustment.width.clamp(cache.size.x),
+                                          Adjustment.height.clamp(cache.size.y),
+                                          Adjustment.depth.clamp(cache.size.z))
+                    return adjusted
+                }
                 config.initialWorldMap = map
             } else if FileManager.default.fileExists(atPath: oldMapFile.path) {
                 let map = try decodeMap(Data(contentsOf: oldMapFile))
@@ -326,7 +339,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
         cacheControls.isHidden = roomSection
         roomControls.isHidden = !roomSection
         if editingRooms {
-            hint.text = "Наведите крест на углы пола по порядку. Затем нажмите «Готово»."
+            hint.text = floorHeight == nil
+                ? "Наведите крест на видимый пол и нажмите «Задать пол»."
+                : "Отметьте точки вдоль границы комнаты по порядку, затем нажмите «Готово»."
         } else if editorVisible {
             hint.text = "Наведите крест на тайник и настройте рамку."
         } else {
@@ -485,28 +500,42 @@ final class HuntController: UIViewController, ARSessionDelegate {
         return menu
     }
 
-    @objc private func addCorner() {
-        guard editingRooms, !restoring, !busy, trackedFrame() != nil else { return }
+    private func floorRay() -> ARRaycastQuery? {
         let center = CGPoint(x: camera.bounds.midX, y: camera.bounds.midY)
-        guard let query = camera.raycastQuery(from: center, allowing: .estimatedPlane, alignment: .horizontal),
+        return camera.raycastQuery(from: center, allowing: .estimatedPlane, alignment: .horizontal)
+    }
+
+    @objc private func setFloor() {
+        guard editingRooms, !restoring, !busy, draft.isEmpty, trackedFrame() != nil else { return }
+        guard let query = floorRay(), query.direction.y < -0.1,
               let hit = camera.session.raycast(query).first else {
-            hint.text = "Пол пока не виден. Направьте камеру вниз и медленно осмотритесь."
+            hint.text = "Наведите крест на открытый участок пола и немного осмотритесь."
             return
         }
-        let point = hit.worldTransform.columns.3
-        let cornerPoint = SIMD3(point.x, point.y, point.z)
+        floorHeight = hit.worldTransform.columns.3.y
+        hint.text = "Пол задан. Наводитесь на границу комнаты, в том числе за мебелью."
+    }
+
+    @objc private func addCorner() {
+        guard editingRooms, !restoring, !busy, trackedFrame() != nil, let floorHeight = floorHeight else { return }
+        guard let query = floorRay(), query.direction.y < -0.05, query.origin.y > floorHeight else {
+            hint.text = "Наклоните камеру вниз, к точке на уровне пола."
+            return
+        }
+        let distance = (floorHeight - query.origin.y) / query.direction.y
+        let point = query.origin + query.direction * distance
         guard draft.allSatisfy({ simd_distance(SIMD2($0.x, $0.z), SIMD2(point.x, point.z)) > 0.12 }) else {
-            hint.text = "Этот угол уже отмечен. Наведитесь на следующий."
+            hint.text = "Эта точка уже отмечена. Наведитесь на следующую."
             return
         }
-        draft.append(cornerPoint)
-        hint.text = "Отмечено углов · \(draft.count). Продолжайте по периметру."
+        draft.append(point)
+        hint.text = "Отмечено точек · \(draft.count). Продолжайте по периметру."
     }
 
     @objc private func removeCorner() {
         guard !draft.isEmpty else { return }
         draft.removeLast()
-        hint.text = "Отмечено углов · \(draft.count)"
+        hint.text = "Отмечено точек · \(draft.count)"
     }
 
     @objc private func addRoom() {
@@ -520,7 +549,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             previous = point
         }
         guard abs(area) > 0.2 else {
-            hint.text = "Нужны углы пола, отмеченные по периметру комнаты."
+            hint.text = "Нужны точки, отмеченные по периметру комнаты."
             return
         }
         let name = nextName("Комната", startingAt: rooms.count + 1, existing: rooms.map(\.name))
@@ -604,6 +633,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
                 self.rooms.removeAll()
                 self.caches.removeAll()
                 self.draft.removeAll()
+                self.floorHeight = nil
                 self.activeRoom = nil
                 self.candidateRoom = nil
                 self.failed = false
@@ -630,7 +660,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
         choose.isEnabled = ready
         place.isEnabled = ready
         assign.isEnabled = ready && selectedIndex != nil && !rooms.isEmpty
-        corner.isEnabled = ready
+        floorButton.isEnabled = ready && draft.isEmpty
+        corner.isEnabled = ready && floorHeight != nil
         finishRoom.isEnabled = ready && draft.count >= 3
         undo.isEnabled = ready && !draft.isEmpty
         save.isEnabled = ready && frame.map(mappingReady) == true
