@@ -115,7 +115,18 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var badges: [String: UILabel] = [:]
     private var referenceImages = Set<ARReferenceImage>()
     private let lens = ScannerLens()
-    private let bezel = TabletBezel()
+    private let menu = MissionMenu(frame:.zero)
+    private let gear = UIButton(type:.custom)
+    private var style = Look.allCases.map { $0.value }
+    private func closeMenu() {
+        style=Look.allCases.map { $0.value }
+        menu.isHidden=true
+    }
+    @objc private func pauseHunt(){
+        guard !busy, capture == nil, alignment == nil else{return}
+        view.bringSubviewToFront(menu)
+        menu.show(true)
+    }
     private let toolsDock = UIStackView()
     private let settingsButton = UIButton(type:.custom)
     private var baseMap: Data?
@@ -193,8 +204,6 @@ final class HuntController: UIViewController, ARSessionDelegate {
         camera.session.delegateQueue = .main
         view.addSubview(camera)
         if lens.available { lens.frame = camera.bounds; lens.autoresizingMask = [.flexibleWidth,.flexibleHeight]; camera.addSubview(lens) }
-        bezel.frame = view.bounds; bezel.autoresizingMask = [.flexibleWidth,.flexibleHeight]
-        bezel.isUserInteractionEnabled = false; view.addSubview(bezel)
 
         for (layer, color) in [(outline, UIColor.systemYellow), (preview, UIColor.cyan)] {
             layer.fillColor = UIColor.clear.cgColor
@@ -213,11 +222,26 @@ final class HuntController: UIViewController, ARSessionDelegate {
         view.addSubview(shoot)
         captureGuide.isHidden = true
         shoot.isHidden = true
+        menu.frame=view.bounds;menu.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        view.addSubview(menu)
+        menu.resume={ [weak self] in self?.closeMenu() }
+        menu.start={ [weak self] edit in
+            guard let self else{return}
+            if edit != self.editorVisible {self.toggleEditor()}
+            self.closeMenu()
+        }
         #if targetEnvironment(simulator)
         if let n=ProcessInfo.processInfo.arguments.firstIndex(of:"-review"),ProcessInfo.processInfo.arguments.count>n+1 {
             let mode=ProcessInfo.processInfo.arguments[n+1]
+            if mode=="menu" {
+                let report = "GPU: \(lens.device != nil), Metal: \(lens.available), background: \(menu.hasScenery)"
+                try? report.write(to:documents.appendingPathComponent("render.txt"),atomically:true,encoding:.utf8)
+            }
             lens.isHidden=true;previewRoom();state.text="Гостиная";hint.text=nil;crosshair.isHidden=true
-            if mode != "player" {
+            menu.isHidden = mode != "menu" && mode != "graphics"
+            if mode=="graphics" {menu.show(false,settings:true)}
+            editor.isHidden = mode != "room" && mode != "numbers"
+            if !editor.isHidden {
                 panel.isHidden=false;section.selectedSegmentIndex=mode=="room" ? 1 : 2;editor.configuration?.title="Игрок";changeSection()
             }
             if mode=="numbers" { DispatchQueue.main.asyncAfter(deadline:.now()+0.5){
@@ -230,6 +254,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         alignButton.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(alignButton)
         NSLayoutConstraint.activate([alignButton.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-10),alignButton.centerXAnchor.constraint(equalTo:view.centerXAnchor)])
         alignButton.isHidden=true
+        view.bringSubviewToFront(menu)
         loadSession()
         let link = CADisplayLink(target: self, selector: #selector(refresh))
         link.preferredFramesPerSecond = 30
@@ -238,31 +263,30 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     private func buildControls() {
-        crosshair.text = "+"
+        crosshair.text = "·"
         crosshair.font = .monospacedSystemFont(ofSize: 24, weight: .medium)
         for label in [crosshair, state, hint, sliderLabel] {
             label.textColor = .white
         }
-        state.font = .monospacedSystemFont(ofSize:15,weight:.bold); state.textColor = amber
-        hint.font = .preferredFont(forTextStyle: .footnote)
-        hint.numberOfLines = 2
-        sliderLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        let labels = stack([state, hint], axis: .vertical)
-        labels.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-        labels.isLayoutMarginsRelativeArrangement = true
-        labels.directionalLayoutMargins = .init(top: 6, leading: 8, bottom: 6, trailing: 8)
-        labels.layer.borderWidth = 1; labels.layer.borderColor = amber.withAlphaComponent(0.35).cgColor
-
+        state.font=huntFont(23,.bold); state.textColor = UIColor(red:0.51,green:1,blue:0.38,alpha:1)
+        hint.font=huntFont(17);hint.numberOfLines=2
+        sliderLabel.font=huntFont(16)
+        let labels = stack([state,hint],axis:.vertical)
+        for label in [state,hint,crosshair] {glow(label,.black,3);label.shadowColor = .black;label.shadowOffset=CGSize(width:1,height:1)}
+        gear.setImage(UIImage(systemName:"gearshape.fill",withConfiguration:UIImage.SymbolConfiguration(pointSize:23)),for:.normal)
+        gear.tintColor=UIColor(red:1,green:0.91,blue:0.75,alpha:1)
+        gear.accessibilityLabel="Меню";glow(gear,.black,3)
+        gear.addTarget(self,action:#selector(pauseHunt),for:.touchUpInside)
         button(editor, "Редактор", #selector(toggleEditor))
         button(place, "Поставить", #selector(placeCache))
         button(choose, "Список тайников", #selector(chooseCache))
         button(assign, "Комната", #selector(assignRoom))
         button(floorButton, "Задать пол", #selector(setFloor))
-        button(corner, "Отметить точку границы", #selector(addCorner))
+        button(corner, "+ Угол", #selector(addCorner))
         button(roomList, "Комнаты", #selector(chooseRoom))
         button(finishRoom, "Замкнуть", #selector(addRoom))
         button(undo, "Убрать угол", #selector(removeCorner))
-        button(save, "Сохранить уровень", #selector(saveLevel))
+        button(save, "Сохранить", #selector(saveLevel))
         
 
         section.selectedSegmentIndex = 0
@@ -281,12 +305,12 @@ final class HuntController: UIViewController, ARSessionDelegate {
         configure(panel, with: [cacheControls,roomControls,huntControls])
         panel.isLayoutMarginsRelativeArrangement=true
         panel.directionalLayoutMargins = .init(top:8,leading:10,bottom:8,trailing:10)
-        panel.backgroundColor = consoleInk;panel.layer.borderWidth=1;panel.layer.borderColor=amber.cgColor
+        panel.backgroundColor = UIColor.black.withAlphaComponent(0.35)
         panel.isHidden=true
         button(settingsButton,"Уровень",#selector(levelOptions))
         section.inventoryIcons(["RangeTool","RoomTool","GrabTool"])
         configure(toolsDock,with:[section,stack([save,settingsButton])])
-        for item in [crosshair as UIView,labels,editor,panel,toolsDock] {
+        for item in [crosshair as UIView,labels,editor,panel,toolsDock,gear] {
             item.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(item)
         }
         let safe=view.safeAreaLayoutGuide
@@ -294,11 +318,13 @@ final class HuntController: UIViewController, ARSessionDelegate {
             crosshair.centerXAnchor.constraint(equalTo:camera.centerXAnchor),crosshair.centerYAnchor.constraint(equalTo:camera.centerYAnchor),
             labels.leadingAnchor.constraint(equalTo:safe.leadingAnchor,constant:12),labels.topAnchor.constraint(equalTo:safe.topAnchor,constant:10),
             labels.widthAnchor.constraint(lessThanOrEqualTo:safe.widthAnchor,multiplier:0.6),
-            editor.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant:-12),editor.topAnchor.constraint(equalTo:labels.topAnchor),
+            gear.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant:-6),gear.topAnchor.constraint(equalTo:labels.topAnchor),
+            gear.widthAnchor.constraint(equalToConstant:46),gear.heightAnchor.constraint(equalToConstant:46),
+            editor.trailingAnchor.constraint(equalTo:gear.leadingAnchor,constant:-4),editor.topAnchor.constraint(equalTo:labels.topAnchor),
             toolsDock.leadingAnchor.constraint(equalTo:labels.leadingAnchor),toolsDock.bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:-10),
             toolsDock.widthAnchor.constraint(equalTo:safe.widthAnchor,multiplier:0.33),
             section.heightAnchor.constraint(equalToConstant:66),
-            panel.trailingAnchor.constraint(equalTo:editor.trailingAnchor),panel.bottomAnchor.constraint(equalTo:toolsDock.bottomAnchor),
+            panel.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant:-10),panel.bottomAnchor.constraint(equalTo:toolsDock.bottomAnchor),
             panel.widthAnchor.constraint(equalTo:safe.widthAnchor,multiplier:0.43)
         ])
         changeSection()
@@ -310,10 +336,11 @@ final class HuntController: UIViewController, ARSessionDelegate {
         config.cornerStyle = .fixed
         config.background.cornerRadius = 0
         config.background.strokeWidth = 1
-        config.background.strokeColor = amber.withAlphaComponent(0.5)
-        config.contentInsets = .init(top:7,leading:10,bottom:7,trailing:10)
+        config.background.strokeColor = lineBlue
+        config.contentInsets = .init(top:11,leading:5,bottom:11,trailing:5)
+        config.titleLineBreakMode = .byTruncatingTail
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming; out.font = .systemFont(ofSize:14,weight:.bold); return out
+            var out = incoming; out.font = huntFont(17,.semibold); return out
         }
         config.title = title
         let primary = button === place || button === finishRoom || button === shoot || button === corner
@@ -348,6 +375,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         let config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity
         config.planeDetection = [.horizontal]
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth){config.frameSemantics.insert(.sceneDepth)}
         do {
             if FileManager.default.fileExists(atPath: levelFile.path) {
                 let (level,map) = try openLevel()
@@ -814,7 +842,18 @@ final class HuntController: UIViewController, ARSessionDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        lens.strength = capture == nil ? 0.13 : 0
+        guard menu.isHidden else{return}
+        let clean = capture != nil || alignment != nil
+        gear.isHidden=clean
+        editor.isHidden = !editorVisible && !clean
+        lens.strength = clean ? 0 : style[0]*0.002
+        lens.effects = clean ? .zero : SIMD3(editorVisible ? 0 : style[1],style[2],editorVisible ? 0 : style[3])/100
+        lens.floorLevel=nil
+        if !editorVisible,!restoring,!failed,let activeRoom,let level=rooms.first(where:{$0.id==activeRoom}),
+           let f=trackedFrame(), room(at:f.camera.transform.columns.3)==activeRoom {
+            lens.floorLevel=level.floorY
+            lens.corners=level.polygon.map {SIMD2($0.x,$0.z)}
+        }
         if let frame=camera.session.currentFrame, let orientation=view.window?.windowScene?.interfaceOrientation {
             lens.render(frame,orientation:orientation)
         }
@@ -832,7 +871,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             crosshair.isHidden=true
             return
         }
-        crosshair.isHidden = !editorVisible || !ready || (!placing && !editingRooms)
+        crosshair.isHidden = !ready || (editorVisible && !placing && !editingRooms)
         editor.isEnabled = !busy
         panel.isUserInteractionEnabled = !busy
         toolsDock.isUserInteractionEnabled = !busy
@@ -870,7 +909,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
                 return
             }
             restoring = false
-            hint.text = "Привязка восстановлена."
+            hint.text = editorVisible ? "Привязка восстановлена." : nil
         }
 
         if capture != nil { crosshair.isHidden = true; return }
@@ -893,7 +932,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
 
         let path = UIBezierPath()
         liveFrames = UIBezierPath()
-        if !editorVisible || section.selectedSegmentIndex == 2 { updateCollection(frame); path.append(liveFrames) }
+        if presentedViewController == nil && (!editorVisible || section.selectedSegmentIndex == 2) { updateCollection(frame); path.append(liveFrames) }
         for item in caches where editorVisible || (current != nil && item.roomID == current && collector.stage(item.id) == .hidden) {
             if editorVisible && placing && item.id == selectedID && !editingRooms { continue }
             guard let anchor = frame.anchors.first(where: { $0.identifier == item.anchorID }),
@@ -1128,10 +1167,10 @@ extension HuntController {
         if let existing = badges[key] { label = existing }
         else {
             label = UILabel()
-            label.font = UIFont(name:"PerfectDOSVGA437",size:23) ?? .monospacedDigitSystemFont(ofSize:18,weight:.bold)
-            label.textColor = .systemYellow
-            label.backgroundColor = UIColor.black.withAlphaComponent(0.82)
-            label.layer.cornerRadius = 5; label.clipsToBounds = true
+            label.font=huntFont(26,.heavy)
+            label.textColor = key == "cart" ? UIColor(red:0.64,green:1,blue:0.37,alpha:1) : .systemYellow
+            label.shadowColor = .black;label.shadowOffset=CGSize(width:1,height:2)
+            glow(label,.black,4)
             camera.addSubview(label); badges[key] = label
         }
         label.text = "  \(text)  "; label.sizeToFit()
@@ -1159,7 +1198,7 @@ extension HuntController {
             if cart == nil,let observed=cartVision.result,frame.timestamp-observed.1 < 0.35 { cart=observed.0 }
         }
         let trackingCart=useRim || hunt.photos.contains(where:{$0.owner=="cart"})
-        if trackingCart && (editorVisible || cart == nil) { hint.text = cart == nil ? "Поиск тележки · покажите открытый верх коробки" : "Тележка в кадре" }
+        if trackingCart && editorVisible { hint.text = cart == nil ? "Поиск тележки · покажите открытый верх коробки" : "Тележка в кадре" }
         else if cart != nil && !cartVisible { hint.text=nil }
         cartVisible=cart != nil
         var seeds: [String:CGRect] = [:]
@@ -1318,6 +1357,7 @@ extension HuntController {
                     self.panel.isHidden=true;self.toolsDock.isHidden=true;self.editor.configuration?.title="Отмена"
                     self.restoring=false;self.failed=false;self.activeRoom=nil;self.candidateRoom=nil
                     let cfg=ARWorldTrackingConfiguration();cfg.worldAlignment = .gravity;cfg.planeDetection=[.horizontal]
+                    if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth){cfg.frameSemantics.insert(.sceneDepth)}
                     cfg.detectionImages=self.referenceImages;cfg.maximumNumberOfTrackedImages=4
                     self.camera.session.run(cfg,options:[.resetTracking,.removeExistingAnchors])
                 })

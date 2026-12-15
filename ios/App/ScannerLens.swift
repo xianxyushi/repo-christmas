@@ -5,7 +5,11 @@ final class ScannerLens: MTKView {
     private var queue:MTLCommandQueue?
     private var cache:CVMetalTextureCache?
     var strength:Float = 0.13
-    var available:Bool { pipeline != nil && cache != nil }
+    var available:Bool { pipeline != nil && cache != nil && queue != nil }
+    var effects = SIMD3<Float>.zero
+    var floorLevel:Float?
+    var corners:[SIMD2<Float>]=[]
+    private let slots=DispatchSemaphore(value:2)
     init(){
         let gpu=MTLCreateSystemDefaultDevice()
         super.init(frame:.zero,device:gpu)
@@ -30,6 +34,9 @@ final class ScannerLens: MTKView {
     }
     func render(_ frame:ARFrame,orientation:UIInterfaceOrientation) {
         guard !bounds.isEmpty,let cache=cache,let pipeline=pipeline,let command=queue?.makeCommandBuffer() else{return}
+        guard slots.wait(timeout:.now()) == .success else{return}
+        var submitted=false
+        defer { if !submitted {slots.signal()} }
         let buffer=frame.capturedImage
         guard CVPixelBufferGetPlaneCount(buffer)==2 else{return}
         var refs:[CVMetalTexture]=[]
@@ -41,12 +48,42 @@ final class ScannerLens: MTKView {
         guard let drawable=currentDrawable, let pass=currentRenderPassDescriptor,let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return}
         let t=frame.displayTransform(for:orientation,viewportSize:bounds.size).inverted()
         let w=Float(bounds.width),h=Float(bounds.height),r=sqrt(w*w+h*h)
-        let uniforms=[SIMD4<Float>(Float(t.a),Float(t.c),Float(t.tx),0),SIMD4<Float>(Float(t.b),Float(t.d),Float(t.ty),0),SIMD4<Float>(2*w/r,2*h/r,strength,0)]
+        // Use the unwarped camera projection to generate a world ray per pixel.
+        // Parameter t along a ray is axial depth in metres, as in sceneDepth.
+        let camera=frame.camera
+        let inverseView=camera.viewMatrix(for:orientation).inverse
+        let inverseProjection=camera.projectionMatrix(for:orientation,viewportSize:bounds.size,zNear:0.02,zFar:50).inverse
+        func ray(_ x:Float,_ y:Float)->SIMD4<Float>{
+            var p=inverseProjection * SIMD4<Float>(x,y,0.5,1)
+            p /= -p.z
+            p.w=0
+            return inverseView*p
+        }
+        let origin=ray(-1,1)
+        let count = floorLevel != nil && corners.count <= 32 && effects.x > 0 ? corners.count : 0
+        var depth:CVMetalTexture?
+        if count >= 3,let map=(frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap {
+            CVMetalTextureCacheCreateTextureFromImage(nil,cache,map,nil,.r32Float,CVPixelBufferGetWidth(map),CVPixelBufferGetHeight(map),0,&depth)
+        }
+        if let depth {refs.append(depth)}
+        encoder.setFragmentTexture(CVMetalTextureGetTexture(depth ?? refs[0]),index:2)
+        var uniforms=[SIMD4<Float>(Float(t.a),Float(t.c),Float(t.tx),0),SIMD4<Float>(Float(t.b),Float(t.d),Float(t.ty),0),SIMD4<Float>(2*w/r,2*h/r,strength,0)]
+        uniforms.append(SIMD4(effects,Float(frame.timestamp.truncatingRemainder(dividingBy:120))))
+        uniforms.append(inverseView.columns.3)
+        uniforms.append(origin)
+        uniforms.append(ray(1,1)-origin)
+        uniforms.append(ray(-1,-1)-origin)
+        uniforms.append(SIMD4(floorLevel ?? 0,Float(count),depth == nil ? 0 : 1,0))
+        for i in 0..<count {
+            let a=corners[i], b=corners[(i+1)%count]
+            uniforms.append(SIMD4(a.x,a.y,b.x-a.x,b.y-a.y))
+        }
         encoder.setRenderPipelineState(pipeline)
         for i in 0...1 {encoder.setFragmentTexture(CVMetalTextureGetTexture(refs[i]),index:i)}
-        uniforms.withUnsafeBufferPointer{encoder.setFragmentBytes($0.baseAddress!,length:48,index:0)}
+        uniforms.withUnsafeBufferPointer{encoder.setFragmentBytes($0.baseAddress!,length:$0.count*16,index:0)}
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3);encoder.endEncoding()
-        command.addCompletedHandler{[refs] _ in withExtendedLifetime(refs){} }
+        submitted=true
+        command.addCompletedHandler{[refs,slots] _ in withExtendedLifetime(refs){};slots.signal() }
         command.present(drawable);command.commit()
     }
 }
@@ -60,16 +97,64 @@ vertex V scannerVertex(uint n [[vertex_id]]) {
     float2 p=float2((n<<1)&2,n&2);
     return {float4(p*float2(2,-2)+float2(-1,1),0,1),p};
 }
-fragment float4 scannerFragment(V v [[stage_in]],texture2d<float> y [[texture(0)]],texture2d<float> cbcr [[texture(1)]],constant float4 *u [[buffer(0)]]) {
+fragment float4 scannerFragment(V v [[stage_in]],texture2d<float> y [[texture(0)]],texture2d<float> cbcr [[texture(1)]],texture2d<float> depth [[texture(2)]],constant float4 *u [[buffer(0)]]) {
     float2 output=(v.uv-.5)*u[2].xy, source=output;
     for(int i=0;i<5;i++){source=output*(1.-u[2].z)/(1.-u[2].z*dot(source,source));}
     float2 coord=source/u[2].xy+.5;
+    float time=u[3].w, grain=u[3].z, radius=dot(source,source);
+    float band=floor(coord.y*86.);
+    float pulse=smoothstep(.975,1.,sin(time*2.7))*smoothstep(.72,1.,sin(band*41.+floor(time*18.)));
+    float2 baseCoord=coord;
+    coord.x+=pulse*grain*.005*smoothstep(.04,.4,radius);
     float2 uv=float2(dot(u[0].xyz,float3(coord,1)),dot(u[1].xyz,float3(coord,1)));
     constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
     float l=y.sample(s,uv).r;float2 c=cbcr.sample(s,uv).rg-.5;
     float3 rgb=l+float3(1.402*c.y,-.344136*c.x-.714136*c.y,1.772*c.x);
-    float shade=1.-.24*dot(source,source);
-    return float4(saturate(rgb*shade),1);
+    float lighting=u[3].y;
+    if(grain>0.){
+        float2 offset=(uv-.5)*radius*.006*grain;
+        rgb.r+=y.sample(s,uv+offset).r-l;
+        rgb.b+=y.sample(s,uv-offset).r-l;
+    }
+    // Clip the room at its nearest boundary. Never draw the next room.
+    int n=int(u[8].y);
+    if(n>=3) {
+        float3 eye=u[4].xyz;
+        float3 d=u[5].xyz+baseCoord.x*u[6].xyz+baseCoord.y*u[7].xyz;
+        float wall=100.,along=0.;
+        for(int i=0;i<n;++i){
+            float2 a=u[9+i].xy-eye.xz,e=u[9+i].zw;
+            float denom=d.x*e.y-d.z*e.x;
+            if(abs(denom)<.00001)continue;
+            float dist=(a.x*e.y-a.y*e.x)/denom;
+            float f=(a.x*d.z-a.y*d.x)/denom;
+            if(f>=0. && f<=1. && dist>.01 && dist<wall){wall=dist;along=f*length(e);}
+        }
+        float ground=d.y<-.001 ? (u[8].x-eye.y)/d.y : 100.;
+        float t=min(ground,wall);
+        float3 p=eye+t*d;
+        float h=p.y-u[8].x;
+        if(t>.08 && t<8. && h>=-.005 && h<2.8){
+            float mask=u[8].z>0. ? 1.-smoothstep(.075,.21,abs(depth.sample(s,uv,level(0.)).r-t)) : .32;
+            float2 tile=ground<wall ? p.xz/.62 : float2(along/.85,h/1.1);
+            float2 border=abs(fract(tile+.5)-.5);
+            float seam=1.-smoothstep(.003,.011+t*.002,min(border.x,border.y));
+            float3 material=rgb*float3(.82,.88,1.08)*(1.-.49*seam);
+            if(wall<=ground && h<.18){
+                material*=.52;
+                float stripe=smoothstep(.46,.51,fract((along+h)*4.));
+                if(h>.046 && h<.125)material+=float3(.77,.39,.04)*stripe*(.32+l);
+            }
+            rgb=mix(rgb,material,mask*u[3].x*(1.-smoothstep(4.,8.,t)));
+        }
+    }
+    float spot=exp(-4.3*radius);
+    float3 lit=rgb*mix(float3(.51,.57,.76),float3(1.13,1.04,.87),spot);
+    lit+=float3(.065,.046,.017)*spot;
+    rgb=mix(rgb,lit,lighting);
+    float hash=fract(52.982*fract(dot(floor(v.pos.xy),float2(.06711,.005837))+floor(time*18.)*.013));
+    rgb+=grain*((hash-.5)*.045-.014*sin(v.pos.y*2.094));
+    return float4(saturate(rgb*(1.-.42*lighting*radius)),1);
 }
 """
 }

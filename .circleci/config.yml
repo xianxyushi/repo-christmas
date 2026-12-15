@@ -55,14 +55,18 @@ jobs:
             app=local.christmas.repo.spike
             xcrun simctl install "$sim" "$TMPDIR/preview-products/ChristmasRepo.app"
             xcrun simctl privacy "$sim" grant camera "$app"
-            for mode in player room numbers; do
+            for mode in menu graphics player room numbers; do
               xcrun simctl launch "$sim" "$app" -review "$mode"
               sleep 3
               xcrun simctl io "$sim" screenshot "$out/$mode.png"
               sips -Z 1100 -s format jpeg "$out/$mode.png" --out "$out/$mode.jpg" >/dev/null
+              if [ "$mode" = menu ]; then
+                cp "$(xcrun simctl get_app_container "$sim" "$app" data)/Documents/render.txt" "$out/render.txt"
+                cat "$out/render.txt"
+              fi
               xcrun simctl terminate "$sim" "$app"
             done
-            (cd "$out" && zip -q Screens.zip player.jpg numbers.jpg room.jpg)
+            (cd "$out" && zip -q Screens.zip menu.jpg graphics.jpg player.jpg numbers.jpg room.jpg)
       - store_artifacts:
           path: artifacts
           destination: review

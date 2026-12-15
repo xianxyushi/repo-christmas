@@ -1,18 +1,19 @@
 import UIKit
 
-let amber = UIColor(red:1,green:0.73,blue:0.20,alpha:1)
-let consoleInk = UIColor(red:0.055,green:0.064,blue:0.062,alpha:1)
-private let plate = UIColor(red:0.12,green:0.14,blue:0.13,alpha:1)
+let amber = UIColor(red:1,green:0.60,blue:0.033,alpha:1)
+let consoleInk = UIColor(red:0.018,green:0.033,blue:0.065,alpha:0.91)
+private let plate = UIColor(red:0.022,green:0.052,blue:0.099,alpha:0.88)
 
 func consoleKey(_ title:String, selected:Bool = false, action:@escaping ()->Void) -> UIButton {
     let b = UIButton(type:.custom)
-    b.setTitle(title,for:.normal)
-    b.titleLabel?.font = .monospacedSystemFont(ofSize:14,weight:.semibold)
+    b.setTitle(title.uppercased(),for:.normal)
+    b.titleLabel?.font = huntFont(18,.medium)
     b.titleLabel?.adjustsFontSizeToFitWidth = true
     b.setTitleColor(selected ? consoleInk : .white,for:.normal)
     b.backgroundColor = selected ? amber : plate
-    b.layer.borderWidth = 1
-    b.layer.borderColor = amber.withAlphaComponent(0.35).cgColor
+    b.layer.borderWidth = 1.5
+    b.setTitleColor(.systemYellow,for:.highlighted)
+    b.layer.borderColor = lineBlue.cgColor
     b.addAction(UIAction { _ in action() },for:.touchUpInside)
     return b
 }
@@ -73,17 +74,17 @@ final class ConsoleDialog:UIViewController {
     }
     override func viewDidLoad(){
         super.viewDidLoad()
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.9)
         let panel = column(8)
-        panel.backgroundColor = consoleInk; panel.layer.borderColor = amber.cgColor; panel.layer.borderWidth=1
+        panel.backgroundColor = .clear
         panel.isLayoutMarginsRelativeArrangement=true
-        panel.directionalLayoutMargins = .init(top:12,leading:16,bottom:12,trailing:16)
+        panel.directionalLayoutMargins = .init(top:4,leading:6,bottom:4,trailing:6)
         panel.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(panel)
         let safe=view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([panel.centerXAnchor.constraint(equalTo:safe.centerXAnchor),panel.centerYAnchor.constraint(equalTo:safe.centerYAnchor),panel.widthAnchor.constraint(equalTo:safe.widthAnchor,multiplier:0.85),panel.heightAnchor.constraint(equalTo:safe.heightAnchor,multiplier:0.94)])
         let header=UILabel();header.text=title?.uppercased();header.textColor=amber
-        header.font = .monospacedSystemFont(ofSize:20,weight:.bold);panel.addArrangedSubview(header)
-        detail.text=message;detail.numberOfLines=2;detail.textColor = .lightGray;detail.font = .systemFont(ofSize:13);panel.addArrangedSubview(detail)
+        header.font=huntFont(32,.black);glow(header,amber);header.adjustsFontSizeToFitWidth=true;panel.addArrangedSubview(header)
+        detail.text=message;detail.numberOfLines=3;detail.textColor = .lightGray;detail.font = huntFont(16);detail.isHidden=message?.isEmpty ?? true;panel.addArrangedSubview(detail)
         if !fields.isEmpty { buildNumbers(panel); return }
         let scroll=UIScrollView(), list=column()
         panel.addArrangedSubview(scroll);scroll.addSubview(list);list.translatesAutoresizingMaskIntoConstraints=false
@@ -91,7 +92,7 @@ final class ConsoleDialog:UIViewController {
         NSLayoutConstraint.activate([list.leadingAnchor.constraint(equalTo:g.leadingAnchor),list.trailingAnchor.constraint(equalTo:g.trailingAnchor),list.topAnchor.constraint(equalTo:g.topAnchor),list.bottomAnchor.constraint(equalTo:g.bottomAnchor),list.widthAnchor.constraint(equalTo:scroll.frameLayoutGuide.widthAnchor)])
         for a in actions {
             let b=consoleKey(a.title){[weak self] in self?.dismiss(animated:false){a.handler?(a)}}
-            b.heightAnchor.constraint(equalToConstant:42).isActive=true
+            b.heightAnchor.constraint(equalToConstant:46).isActive=true
             if a.style == .destructive {b.setTitleColor(.systemOrange,for:.normal)}
             if a.style == .cancel {panel.addArrangedSubview(b)} else {list.addArrangedSubview(b)}
         }
@@ -103,7 +104,7 @@ final class ConsoleDialog:UIViewController {
         values=fields.map{String($0.1)}
         for i in fields.indices {
             let b=consoleKey(""){[weak self] in self?.selected=i;self?.replaceValue=true;self?.paintFields()}
-            b.heightAnchor.constraint(greaterThanOrEqualToConstant:36).isActive=true
+            b.heightAnchor.constraint(greaterThanOrEqualToConstant:42).isActive=true
             fieldKeys.append(b);labels.addArrangedSubview(b)
         }
         labels.addArrangedSubview(UIView())
@@ -117,7 +118,7 @@ final class ConsoleDialog:UIViewController {
             guard let self=self else{return}
             let numbers=self.values.compactMap(Int.init)
             guard numbers.count == self.fields.count,numbers.allSatisfy({(1...self.limit).contains($0)}) else {
-                self.detail.text="Введите для каждого поля число от 1 до \(self.limit).";return
+                self.detail.isHidden=false;self.detail.text="Введите для каждого поля число от 1 до \(self.limit).";return
             }
             self.dismiss(animated:false){self.onValues?(numbers)}
         })
@@ -135,7 +136,7 @@ final class ConsoleDialog:UIViewController {
             let unit=fields[i].0 == "Цена" ? " $" : " см"
             b.setTitle("\(fields[i].0)   \(values[i].isEmpty ? "—" : values[i])\(unit)",for:.normal)
             b.setTitleColor(i == selected ? amber : .white,for:.normal)
-            b.layer.borderColor=(i == selected ? amber : UIColor.darkGray).cgColor
+            b.layer.borderColor=(i == selected ? amber : lineBlue).cgColor
         }
     }
 }
@@ -149,7 +150,7 @@ extension ConsoleTabs {
             config.title=text;config.image=image;config.imagePlacement = .top;config.imagePadding=1
             config.contentInsets = .init(top:3,leading:1,bottom:3,trailing:1)
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
-                var b=a;b.font = .systemFont(ofSize:12,weight:.heavy);return b
+                var b=a;b.font = huntFont(15,.bold);return b
             }
             key.configuration=config
             key.layer.borderWidth=2
@@ -162,30 +163,3 @@ extension ConsoleTabs {
     }
 }
 
-final class TabletBezel:UIView {
-    override init(frame:CGRect){super.init(frame:frame);isOpaque=false;backgroundColor = .clear;contentMode = .redraw}
-    required init?(coder:NSCoder){fatalError()}
-    override func draw(_ rect:CGRect){
-        guard let c=UIGraphicsGetCurrentContext() else{return}
-        let w=bounds.width,h=bounds.height
-        func chamfer(_ inset:CGFloat,_ corner:CGFloat)->UIBezierPath{
-            let p=UIBezierPath()
-            let points=[CGPoint(x:inset+corner,y:inset),CGPoint(x:w-inset-corner,y:inset),CGPoint(x:w-inset,y:inset+corner),CGPoint(x:w-inset,y:h-inset-corner),CGPoint(x:w-inset-corner,y:h-inset),CGPoint(x:inset+corner,y:h-inset),CGPoint(x:inset,y:h-inset-corner),CGPoint(x:inset,y:inset+corner)]
-            p.move(to:points[0]);points.dropFirst().forEach{p.addLine(to:$0)};p.close();return p
-        }
-        let shell=UIBezierPath(rect:bounds);shell.append(chamfer(7,18));shell.usesEvenOddFillRule=true
-        UIColor(white:0.095,alpha:1).setFill();shell.fill()
-        let rim=chamfer(6,18);rim.lineWidth=2;UIColor(white:0.28,alpha:1).setStroke();rim.stroke()
-        let inner=chamfer(9,17);inner.lineWidth=3;UIColor.black.withAlphaComponent(0.75).setStroke();inner.stroke()
-        for x in [CGFloat(10),w-10] {for y in [CGFloat(10),h-10]{
-            let head=CGRect(x:x-4,y:y-4,width:8,height:8)
-            c.setFillColor(UIColor.darkGray.cgColor);c.fillEllipse(in:head)
-            c.setStrokeColor(UIColor.black.cgColor);c.setLineWidth(1.6);c.move(to:CGPoint(x:x-2,y:y+2));c.addLine(to:CGPoint(x:x+2,y:y-2));c.strokePath()
-        }}
-        let pts=[CGPoint(x:w*0.42,y:0),CGPoint(x:w*0.58,y:0),CGPoint(x:w*0.565,y:17),CGPoint(x:w*0.435,y:17)]
-        let tab=UIBezierPath();tab.move(to:pts[0]);pts.dropFirst().forEach{tab.addLine(to:$0)};tab.close();consoleInk.setFill();tab.fill()
-        let name="R.E.P.O." as NSString
-        let attrs:[NSAttributedString.Key:Any]=[.font:UIFont(name:"PerfectDOSVGA437",size:13) ?? UIFont.monospacedSystemFont(ofSize:12,weight:.bold),.foregroundColor:amber]
-        name.draw(at:CGPoint(x:(w-name.size(withAttributes:attrs).width)/2,y:2),withAttributes:attrs)
-    }
-}
