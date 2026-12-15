@@ -98,6 +98,8 @@ private enum Adjustment: Int, CaseIterable {
 }
 
 final class HuntController: UIViewController, ARSessionDelegate {
+    private var alignment:AlignmentSession?
+    private let alignButton=UIButton(type:.custom)
     private let cartVision=CartVision()
     private var cartVisible=false
     private let figureFinder = FigureFinder()
@@ -224,6 +226,10 @@ final class HuntController: UIViewController, ARSessionDelegate {
             return
         }
         #endif
+        button(alignButton,"Отметить позицию",#selector(recordAlignment))
+        alignButton.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(alignButton)
+        NSLayoutConstraint.activate([alignButton.bottomAnchor.constraint(equalTo:view.safeAreaLayoutGuide.bottomAnchor,constant:-10),alignButton.centerXAnchor.constraint(equalTo:view.centerXAnchor)])
+        alignButton.isHidden=true
         loadSession()
         let link = CADisplayLink(target: self, selector: #selector(refresh))
         link.preferredFramesPerSecond = 30
@@ -405,6 +411,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     @objc private func toggleEditor() {
+        if alignment != nil { alignment=nil;alignButton.isHidden=true;failed=false;dirty=false;loadSession();editor.configuration?.title="Редактор";return }
         if capture != nil { endCapture(); return }
         collector.clearTransient()
         panel.isHidden.toggle()
@@ -817,6 +824,14 @@ final class HuntController: UIViewController, ARSessionDelegate {
         preview.path = nil
         let frame = trackedFrame()
         let ready = frame != nil && !restoring && !busy
+        if let a=alignment {
+            toolsDock.isHidden=true;alignButton.isEnabled=ready;alignButton.isHidden=false
+            state.text="Совмещение разметки"
+            let index=a.firstWorld == nil ? 0 : 1
+            hint.text="Поместите камеру в прежний центр «"+a.names[index]+"». Объектив направьте в комнату."
+            crosshair.isHidden=true
+            return
+        }
         crosshair.isHidden = !editorVisible || !ready || (!placing && !editingRooms)
         editor.isEnabled = !busy
         panel.isUserInteractionEnabled = !busy
@@ -1232,6 +1247,9 @@ extension HuntController {
     }
     @objc private func levelOptions(){
         let menu=sheet("Уровень",source:settingsButton)
+        if caches.count>=2,baseMap != nil {
+            menu.addAction(ConsoleAction(title:"Совместить разметку по двум тайникам",style:.default){_ in self.chooseAlignmentPoints()})
+        }
         if FileManager.default.fileExists(atPath:previousFile.path){
             menu.addAction(ConsoleAction(title:"Открыть предыдущую разметку",style:.default){ _ in
                 let confirm=ConsoleDialog(title:"Вернуть предыдущую разметку?",message:"Настройки тележки и цены сохранятся. Текущая разметка останется в резервной копии.")
@@ -1273,3 +1291,62 @@ extension HuntController {
     }
 }
 #endif
+
+private struct AlignmentSession {
+    let names:[String]
+    let points:[SIMD3<Float>]
+    let anchors:[ARAnchor]
+    var firstWorld:SIMD3<Float>?
+}
+extension HuntController {
+    private func chooseAlignmentPoints(){
+        guard !dirty,let data=baseMap,let map=try? decodeMap(data) else {hint.text="Сначала сохраните изменения уровня.";return}
+        let saved=Dictionary(uniqueKeysWithValues:map.anchors.map{($0.identifier,$0)})
+        let supported=caches.compactMap{c -> (Cache,SIMD3<Float>)? in
+            guard let t=saved[c.anchorID]?.transform.columns.3 else{return nil}
+            return (c,SIMD3(t.x,t.y,t.z))
+        }
+        func list(_ first:(Cache,SIMD3<Float>)?){
+            let menu=sheet(first==nil ? "Первый знакомый тайник" : "Второй знакомый тайник",source:settingsButton)
+            menu.message="Выберите места, которые помните. Нужны две точки минимум в полуметре друг от друга."
+            for item in supported {
+                if let f=first,simd_distance(SIMD2(f.1.x,f.1.z),SIMD2(item.1.x,item.1.z))<0.5 {continue}
+                menu.addAction(ConsoleAction(title:item.0.name,style:.default){_ in
+                    guard let f=first else{list(item);return}
+                    let ids=Set(self.caches.map(\.anchorID))
+                    self.alignment=AlignmentSession(names:[f.0.name,item.0.name],points:[f.1,item.1],anchors:map.anchors.filter{ids.contains($0.identifier)})
+                    self.panel.isHidden=true;self.toolsDock.isHidden=true;self.editor.configuration?.title="Отмена"
+                    self.restoring=false;self.failed=false;self.activeRoom=nil;self.candidateRoom=nil
+                    let cfg=ARWorldTrackingConfiguration();cfg.worldAlignment = .gravity;cfg.planeDetection=[.horizontal]
+                    cfg.detectionImages=self.referenceImages;cfg.maximumNumberOfTrackedImages=4
+                    self.camera.session.run(cfg,options:[.resetTracking,.removeExistingAnchors])
+                })
+            }
+            present(menu,animated:false)
+        }
+        list(nil)
+    }
+    @objc private func recordAlignment(){
+        guard var a=alignment,let frame=trackedFrame() else{return}
+        let t=frame.camera.transform.columns.3
+        let actual=SIMD3(t.x,t.y,t.z)
+        guard let start=a.firstWorld else{a.firstWorld=actual;alignment=a;return}
+        let old=a.points[1]-a.points[0],new=actual-start
+        let oldXZ=SIMD2(old.x,old.z),newXZ=SIMD2(new.x,new.z)
+        guard abs(simd_length(oldXZ)-simd_length(newXZ))<max(0.18,simd_length(oldXZ)*0.12),abs(old.y-new.y)<0.20 else{
+            let d=ConsoleDialog(title:"Точки не совпали",message:"Расстояние или высота отличаются от сохранённых. Проверьте прежние места обоих тайников.")
+            d.addAction(ConsoleAction(title:"Отметить заново",style:.default){_ in self.alignment?.firstWorld=nil})
+            present(d,animated:false);return
+        }
+        let angle=atan2(old.z,old.x)-atan2(new.z,new.x)
+        var mapping=simd_float4x4(simd_quatf(angle:angle,axis:SIMD3(0,1,0)))
+        let rp=mapping*SIMD4(a.points[0],1)
+        mapping.columns.3=SIMD4(start-SIMD3(rp.x,rp.y,rp.z),1)
+        camera.session.setWorldOrigin(relativeTransform:mapping)
+        for anchor in a.anchors {camera.session.add(anchor:anchor)}
+        baseMap=nil;alignment=nil;alignButton.isHidden=true;floorHeight=nil
+        collector.clearTransient();cartVision.clear();panel.isHidden=false;section.selectedSegmentIndex=0
+        editor.configuration?.title="Игрок";changeSection();markChanged()
+        hint.text="Проверьте рамки. Если они совпали, сохраните уровень."
+    }
+}

@@ -11,8 +11,6 @@ targets:
       - path: App
         excludes:
           - Scanner.metal
-      - path: App/Scanner.metal
-        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.christmas.repo.spike
@@ -21,5 +19,5 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CURRENT_PROJECT_VERSION: 10
+        CURRENT_PROJECT_VERSION: 12
         MARKETING_VERSION: 0.3.0

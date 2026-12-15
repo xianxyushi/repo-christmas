@@ -16,6 +16,7 @@ jobs:
             work_dir="$(mktemp -d)"
             trap 'rm -rf -- "$work_dir"' EXIT
 
+            mkdir -p "$artifacts_dir"
             cd "$repository_dir/ios"
             command -v xcodegen >/dev/null || brew install xcodegen
             xcodegen generate
@@ -27,7 +28,7 @@ jobs:
               ARCHS=arm64 \
               CODE_SIGNING_ALLOWED=NO \
               CONFIGURATION_BUILD_DIR="$work_dir/products" \
-              build
+              build 2>&1 | tee "$artifacts_dir/device-build.txt"
 
             mkdir -p "$work_dir/Payload" "$artifacts_dir"
             ditto "$work_dir/products/ChristmasRepo.app" "$work_dir/Payload/ChristmasRepo.app"
@@ -61,6 +62,7 @@ jobs:
               sips -Z 1100 -s format jpeg "$out/$mode.png" --out "$out/$mode.jpg" >/dev/null
               xcrun simctl terminate "$sim" "$app"
             done
+            (cd "$out" && zip -q Screens.zip player.jpg numbers.jpg room.jpg)
       - store_artifacts:
           path: artifacts
           destination: review
