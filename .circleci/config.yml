@@ -1,0 +1,49 @@
+version: 2.1
+
+jobs:
+  build-iphone:
+    macos:
+      xcode: "27.2.0"
+    steps:
+      - checkout
+      - run:
+          name: Build and verify iPhone IPA
+          command: |
+            set -euo pipefail
+
+            repository_dir="$PWD"
+            artifacts_dir="$repository_dir/artifacts"
+            work_dir="$(mktemp -d)"
+            trap 'rm -rf -- "$work_dir"' EXIT
+
+            cd "$repository_dir/ios"
+            command -v xcodegen >/dev/null || brew install xcodegen
+            xcodegen generate
+            xcodebuild \
+              -project ChristmasRepo.xcodeproj \
+              -target ChristmasRepo \
+              -configuration Release \
+              -sdk iphoneos \
+              ARCHS=arm64 \
+              CODE_SIGNING_ALLOWED=NO \
+              CONFIGURATION_BUILD_DIR="$work_dir/products" \
+              build
+
+            mkdir -p "$work_dir/Payload" "$artifacts_dir"
+            ditto "$work_dir/products/ChristmasRepo.app" "$work_dir/Payload/ChristmasRepo.app"
+            cd "$work_dir"
+            plutil -lint Payload/ChristmasRepo.app/Info.plist
+            xcrun lipo -verify_arch arm64 Payload/ChristmasRepo.app/ChristmasRepo
+            /usr/bin/zip -qr "$artifacts_dir/ChristmasRepo.ipa" Payload
+            unzip -tq "$artifacts_dir/ChristmasRepo.ipa"
+      - store_artifacts:
+          path: artifacts/ChristmasRepo.ipa
+          destination: ChristmasRepo.ipa
+
+workflows:
+  iphone-test:
+    jobs:
+      - build-iphone:
+          filters:
+            branches:
+              only: ci/circleci-iphone
