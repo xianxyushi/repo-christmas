@@ -18,6 +18,7 @@ struct HuntPhoto: Codable {
 }
 struct HuntSetup: Codable {
     var photos: [HuntPhoto] = []
+    var rimEnabled: Bool?
     var cart = SIMD3<Float>(0.35, 0.22, 0.25) // inside width, height, depth
 }
 struct CapturePlan {
@@ -45,25 +46,48 @@ struct CartPose {
         size = kind == "side" ? SIMD3(dimensions.z, dimensions.y, dimensions.x) : dimensions
         center = SIMD3(t.columns.3.x,t.columns.3.y,t.columns.3.z) - normal * size.z / 2
     }
+    init(center:SIMD3<Float>,axis:SIMD3<Float>,dimensions:SIMD3<Float>){
+        self.center=center
+        normal=simd_normalize(SIMD3(axis.x,0,axis.z));side=simd_cross(SIMD3(0,1,0),normal)
+        size=dimensions
+    }
     func local(_ world: SIMD3<Float>) -> SIMD3<Float> {
         let d = world - center
         return SIMD3(simd_dot(d,side), d.y, simd_dot(d,normal))
     }
 }
 final class GiftCollector {
+    private var floorSpots:[String:SIMD3<Float>] = [:]
+    private var resting:[UUID:GiftPose] = [:]
+    func spot(_ id:UUID)->SIMD3<Float>? {floorSpots[id.uuidString]}
+    private func persistSpots(){
+        if let data=try? JSONEncoder().encode(floorSpots){UserDefaults.standard.set(data,forKey:"hunt.floor-spots")}
+    }
+    func updateSpot(_ id:UUID,_ pose:GiftPose?,floor:Float?,height:Float){
+        let key=id.uuidString
+        if let pose=pose,let old=floorSpots[key],simd_distance(old,pose.position)>0.11 {
+            floorSpots[key]=nil;persistSpots()
+        }
+        guard stage(id) == .carried, let pose=pose, let floor=floor,
+              abs(pose.position.y-floor) <= max(0.08,height+0.03) else {resting[id]=nil;return}
+        if let start=resting[id],simd_distance(start.position,pose.position)<0.035 {
+            if pose.time-start.time>0.8 && floorSpots[key]==nil {floorSpots[key]=pose.position;persistSpots()}
+        } else{resting[id]=pose}
+    }
     private let key = "hunt.progress.v1"
     private var stages: [String: GiftStage] = [:]
     private var pickups: [UUID: TimeInterval] = [:]
     private var deposits: [UUID: GiftPose] = [:]
     private var lastSeen: [UUID: TimeInterval] = [:]
-    func clearTransient() { pickups.removeAll(); deposits.removeAll(); lastSeen.removeAll() }
+    func clearTransient() { resting.removeAll(); pickups.removeAll(); deposits.removeAll(); lastSeen.removeAll() }
     func restore() {
         clearTransient()
+        floorSpots=(UserDefaults.standard.data(forKey:"hunt.floor-spots").flatMap{try? JSONDecoder().decode([String:SIMD3<Float>].self,from:$0)}) ?? [:]
         stages = (UserDefaults.standard.data(forKey:key).flatMap {
             try? JSONDecoder().decode([String:GiftStage].self, from:$0)
         }) ?? [:]
     }
-    func reset() { stages.removeAll(); clearTransient(); UserDefaults.standard.removeObject(forKey:key) }
+    func reset() { floorSpots.removeAll();persistSpots();stages.removeAll(); clearTransient(); UserDefaults.standard.removeObject(forKey:key) }
     func stage(_ id: UUID) -> GiftStage { stages[id.uuidString] ?? .hidden }
     private func set(_ stage: GiftStage, _ id: UUID) {
         stages[id.uuidString] = stage
