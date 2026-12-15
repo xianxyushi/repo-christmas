@@ -131,8 +131,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var dirty = false
     private var clock: CADisplayLink?
 
-    private var editing: Bool { !panel.isHidden }
-    private var editingRooms: Bool { editing && section.selectedSegmentIndex == 1 }
+    private var editorVisible: Bool { !panel.isHidden }
+    private var editingRooms: Bool { editorVisible && section.selectedSegmentIndex == 1 }
     private var selectedIndex: Int? { caches.firstIndex { $0.id == selectedID } }
     private var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -317,7 +317,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
 
     @objc private func toggleEditor() {
         panel.isHidden.toggle()
-        editor.configuration?.title = editing ? "Игрок" : "Редактор"
+        editor.configuration?.title = editorVisible ? "Игрок" : "Редактор"
         changeSection()
     }
 
@@ -327,7 +327,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         roomControls.isHidden = !roomSection
         if editingRooms {
             hint.text = "Наведите крест на углы пола по порядку. Затем нажмите «Готово»."
-        } else if editing {
+        } else if editorVisible {
             hint.text = "Наведите крест на тайник и настройте рамку."
         } else {
             hint.text = rooms.isEmpty ? "Настройте комнаты и тайники в редакторе." : nil
@@ -357,7 +357,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     @objc private func changeAdjustment() {
-        guard editing, !busy else { return }
+        guard editorVisible, !busy else { return }
         let value = (slider.value * 100).rounded() / 100
         switch adjustment {
         case .distance: distance = value
@@ -390,7 +390,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     @objc private func placeCache() {
-        guard editing, !restoring, !busy, let frame = trackedFrame() else { return }
+        guard editorVisible, !restoring, !busy, let frame = trackedFrame() else { return }
         if !placing {
             placing = true
             setting.selectedSegmentIndex = Adjustment.distance.rawValue
@@ -625,7 +625,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         preview.path = nil
         let frame = trackedFrame()
         let ready = frame != nil && !restoring && !busy
-        crosshair.isHidden = !editing || !ready || (!placing && !editingRooms)
+        crosshair.isHidden = !editorVisible || !ready || (!placing && !editingRooms)
         editor.isEnabled = !busy
         choose.isEnabled = ready
         place.isEnabled = ready
@@ -669,15 +669,15 @@ final class HuntController: UIViewController, ARSessionDelegate {
         let roomName = rooms.first { $0.id == current }?.name
         if busy {
             state.text = "Сохраняю уровень…"
-        } else if editing {
+        } else if editorVisible {
             state.text = "Тайники \(caches.count) · Комнаты \(rooms.count)"
         } else {
             state.text = roomName ?? (rooms.isEmpty ? "Уровень ещё пуст" : "Вне отмеченной комнаты")
         }
 
         let path = UIBezierPath()
-        for item in caches where editing || (current != nil && item.roomID == current) {
-            if editing && placing && item.id == selectedID && !editingRooms { continue }
+        for item in caches where editorVisible || (current != nil && item.roomID == current) {
+            if editorVisible && placing && item.id == selectedID && !editingRooms { continue }
             guard let anchor = frame.anchors.first(where: { $0.identifier == item.anchorID }),
                   let rect = rectangle(anchor.transform, dimensions: item.size, frame: frame) else { continue }
             path.append(UIBezierPath(rect: rect))
@@ -685,7 +685,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         outline.path = path.cgPath
         if editingRooms {
             preview.path = draftPath(frame)?.cgPath
-        } else if editing && placing,
+        } else if editorVisible && placing,
                   let rect = rectangle(placementTransform(frame), dimensions: boxSize, frame: frame) {
             preview.path = UIBezierPath(rect: rect).cgPath
         }
