@@ -576,7 +576,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         drawingRoom = false
         for index in caches.indices where caches[index].roomID == nil {
             if let anchor = frame.anchors.first(where: { $0.identifier == caches[index].anchorID }) {
-                caches[index].roomID = room(at: anchor.transform.columns.3)
+                caches[index].roomID = self.room(at: anchor.transform.columns.3)
             }
         }
         draft.removeAll()
