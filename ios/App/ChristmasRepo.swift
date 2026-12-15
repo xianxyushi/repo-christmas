@@ -32,6 +32,7 @@ private struct FloorPoint: Codable {
 private struct Room: Codable {
     let id: UUID
     let name: String
+    let floorY: Float?
     let polygon: [FloorPoint]
 
     func contains(_ point: FloorPoint) -> Bool {
@@ -114,6 +115,11 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private let assign = UIButton(type: .system)
     private let floorButton = UIButton(type: .system)
     private let corner = UIButton(type: .system)
+    private let roomList = UIButton(type: .system)
+    private var selectedRoomID: UUID?
+    private var selectedRoom: Room? { rooms.first { $0.id == selectedRoomID } }
+    private var drawingRoom = true
+    private static let defaultSize = SIMD3<Float>(repeating: 0.08)
     private let finishRoom = UIButton(type: .system)
     private let undo = UIButton(type: .system)
     private let save = UIButton(type: .system)
@@ -127,7 +133,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var distance: Float = 0.8
     private var horizontal: Float = 0
     private var vertical: Float = 0
-    private var boxSize = SIMD3<Float>(0.24, 0.16, 0.16)
+    private var boxSize = HuntController.defaultSize
     private var activeRoom: UUID?
     private var candidateRoom: UUID?
     private var candidateSince: TimeInterval = 0
@@ -196,7 +202,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
         button(assign, "Комната", #selector(assignRoom))
         button(floorButton, "Задать пол", #selector(setFloor))
         button(corner, "Отметить точку границы", #selector(addCorner))
-        button(finishRoom, "Готово", #selector(addRoom))
+        button(roomList, "Комнаты", #selector(chooseRoom))
+        button(finishRoom, "Замкнуть", #selector(addRoom))
         button(undo, "Убрать угол", #selector(removeCorner))
         button(save, "Сохранить уровень", #selector(saveLevel))
         let reset = UIButton(type: .system)
@@ -209,7 +216,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         slider.addTarget(self, action: #selector(changeAdjustment), for: .valueChanged)
         slider.accessibilityLabel = "Значение параметра"
         configure(cacheControls, with: [choose, setting, sliderLabel, slider, stack([place, assign])])
-        configure(roomControls, with: [floorButton, corner, stack([undo, finishRoom])])
+        configure(roomControls, with: [roomList, floorButton, corner, stack([undo, finishRoom])])
         configure(panel, with: [section, cacheControls, roomControls, stack([save, reset])])
         panel.isLayoutMarginsRelativeArrangement = true
         panel.directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
@@ -280,6 +287,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 rooms = level.rooms
+                selectedRoomID = rooms.first?.id
+                drawingRoom = rooms.isEmpty
                 caches = level.caches.map { cache in
                     var adjusted = cache
                     adjusted.size = SIMD3(Adjustment.width.clamp(cache.size.x),
@@ -325,7 +334,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private func room(at position: SIMD4<Float>) -> UUID? {
         let point = FloorPoint(SIMD3(position.x, position.y, position.z))
         let matches = rooms.filter { $0.contains(point) }
-        return matches.count == 1 ? matches.first?.id : nil
+        return matches.first(where: { $0.id == activeRoom })?.id ?? matches.first?.id
     }
 
     @objc private func toggleEditor() {
@@ -341,7 +350,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         if editingRooms {
             hint.text = floorHeight == nil
                 ? "Наведите крест на видимый пол и нажмите «Задать пол»."
-                : "Отметьте точки вдоль границы комнаты по порядку, затем нажмите «Готово»."
+                : "Отметьте точки вдоль границы комнаты по порядку, затем нажмите «Замкнуть»."
         } else if editorVisible {
             hint.text = "Наведите крест на тайник и настройте рамку."
         } else {
@@ -461,7 +470,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private func selectCache(_ cache: Cache?) {
         selectedID = cache?.id
         placing = cache == nil
-        boxSize = cache?.size ?? SIMD3<Float>(0.24, 0.16, 0.16)
+        boxSize = cache?.size ?? Self.defaultSize
         distance = 0.8
         horizontal = 0
         vertical = 0
@@ -524,6 +533,10 @@ final class HuntController: UIViewController, ARSessionDelegate {
         }
         let distance = (floorHeight - query.origin.y) / query.direction.y
         let point = query.origin + query.direction * distance
+        if draft.count >= 3, let first = draft.first, simd_distance(first, point) <= 0.12 {
+            addRoom()
+            return
+        }
         guard draft.allSatisfy({ simd_distance(SIMD2($0.x, $0.z), SIMD2(point.x, point.z)) > 0.12 }) else {
             hint.text = "Эта точка уже отмечена. Наведитесь на следующую."
             return
@@ -552,16 +565,72 @@ final class HuntController: UIViewController, ARSessionDelegate {
             hint.text = "Нужны точки, отмеченные по периметру комнаты."
             return
         }
-        let name = nextName("Комната", startingAt: rooms.count + 1, existing: rooms.map(\.name))
-        rooms.append(Room(id: UUID(), name: name, polygon: points))
+        let name = selectedRoom?.name ?? nextName("Комната", startingAt: rooms.count + 1, existing: rooms.map(\.name))
+        let room = Room(id: selectedRoomID ?? UUID(), name: name, floorY: floorHeight, polygon: points)
+        if let index = rooms.firstIndex(where: { $0.id == room.id }) {
+            rooms[index] = room
+        } else {
+            rooms.append(room)
+        }
+        selectedRoomID = room.id
+        drawingRoom = false
         for index in caches.indices where caches[index].roomID == nil {
             if let anchor = frame.anchors.first(where: { $0.identifier == caches[index].anchorID }) {
                 caches[index].roomID = room(at: anchor.transform.columns.3)
             }
         }
         draft.removeAll()
-        hint.text = "\(name) добавлена. Можно отметить следующую комнату."
+        hint.text = "\(name) · контур замкнут."
         markChanged()
+    }
+
+    @objc private func chooseRoom() {
+        let menu = sheet("Комнаты", source: roomList)
+        func select(_ room: Room?) {
+            func apply() {
+                self.draft.removeAll()
+                self.selectedRoomID = room?.id
+                self.drawingRoom = room == nil
+                self.hint.text = room == nil ? "Отметьте углы по порядку и нажмите «Замкнуть»." : "Контур выбран. Откройте список для редактирования."
+            }
+            guard !self.draft.isEmpty else { apply(); return }
+            let alert = UIAlertController(title: "Отбросить незавершённый контур?", message: nil, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Продолжить разметку", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Отбросить", style: .destructive) { _ in apply() })
+            self.present(alert, animated: true)
+        }
+        for room in rooms {
+            menu.addAction(UIAlertAction(title: room.name, style: .default) { _ in select(room) })
+        }
+        menu.addAction(UIAlertAction(title: "Новая комната", style: .default) { _ in select(nil) })
+        if let room = selectedRoom, !drawingRoom {
+            menu.addAction(UIAlertAction(title: "Изменить контур", style: .default) { _ in
+                guard let y = room.floorY ?? self.floorHeight else {
+                    self.hint.text = "Задайте пол, затем выберите «Изменить контур»."
+                    return
+                }
+                self.floorHeight = y
+                self.draft = room.polygon.map { SIMD3($0.x, y, $0.z) }
+                self.drawingRoom = true
+                self.hint.text = "Уберите последние углы и поставьте новые. Нажмите «Замкнуть»."
+            })
+            menu.addAction(UIAlertAction(title: "Удалить " + room.name, style: .destructive) { _ in
+                let alert = UIAlertController(title: "Удалить " + room.name + "?", message: "Тайники останутся на своих местах.", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+                alert.addAction(UIAlertAction(title: "Удалить", style: .destructive) { _ in
+                    self.rooms.removeAll { $0.id == room.id }
+                    let anchors = self.camera.session.currentFrame?.anchors ?? []
+                    for i in self.caches.indices where self.caches[i].roomID == room.id {
+                        let anchor = anchors.first { $0.identifier == self.caches[i].anchorID }
+                        self.caches[i].roomID = anchor.flatMap { self.room(at: $0.transform.columns.3) }
+                    }
+                    select(self.rooms.first)
+                    self.markChanged()
+                })
+                self.present(alert, animated: true)
+            })
+        }
+        present(menu, animated: true)
     }
 
     private func nextName(_ label: String, startingAt number: Int, existing: [String]) -> String {
@@ -630,6 +699,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
                 for file in [self.oldMapFile, self.levelFile] where FileManager.default.fileExists(atPath: file.path) {
                     try FileManager.default.removeItem(at: file)
                 }
+                self.selectedRoomID = nil
+                self.drawingRoom = true
                 self.rooms.removeAll()
                 self.caches.removeAll()
                 self.draft.removeAll()
@@ -661,7 +732,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
         place.isEnabled = ready
         assign.isEnabled = ready && selectedIndex != nil && !rooms.isEmpty
         floorButton.isEnabled = ready && draft.isEmpty
-        corner.isEnabled = ready && floorHeight != nil
+        roomList.isEnabled = ready
+        roomList.configuration?.title = (selectedRoom?.name ?? "Новая комната") + " ▾"
+        corner.isEnabled = ready && drawingRoom && floorHeight != nil
         finishRoom.isEnabled = ready && draft.count >= 3
         undo.isEnabled = ready && !draft.isEmpty
         save.isEnabled = ready && frame.map(mappingReady) == true
@@ -715,7 +788,10 @@ final class HuntController: UIViewController, ARSessionDelegate {
         }
         outline.path = path.cgPath
         if editingRooms {
-            preview.path = draftPath(frame)?.cgPath
+            let contour = drawingRoom ? draft : selectedRoom.flatMap { room in
+                (room.floorY ?? floorHeight).map { y in room.polygon.map { SIMD3($0.x, y, $0.z) } }
+            } ?? []
+            preview.path = contourPath(contour, frame: frame)?.cgPath
         } else if editorVisible && placing,
                   let rect = rectangle(placementTransform(frame), dimensions: boxSize, frame: frame) {
             preview.path = UIBezierPath(rect: rect).cgPath
@@ -735,23 +811,24 @@ final class HuntController: UIViewController, ARSessionDelegate {
                 y: CGFloat(1 - p.y / p.w) * camera.bounds.height / 2)
     }
 
-    private func draftPath(_ frame: ARFrame) -> UIBezierPath? {
-        guard let vp = viewProjection(frame) else { return nil }
+    private func contourPath(_ contour: [SIMD3<Float>], frame: ARFrame) -> UIBezierPath? {
+        guard !contour.isEmpty, let vp = viewProjection(frame) else { return nil }
         let path = UIBezierPath()
-        var previous: CGPoint?
-        for corner in draft {
-            let point = vp * SIMD4(corner, 1)
-            guard point.w > 0, point.z >= 0 else {
-                previous = nil
-                continue
+        let points = contour.map { vp * SIMD4($0, 1) }
+        for (index, point) in points.enumerated() {
+            if point.z > 0 && point.w > 0 {
+                let pixel = screenPoint(point)
+                path.append(UIBezierPath(ovalIn: CGRect(x: pixel.x - 4, y: pixel.y - 4, width: 8, height: 8)))
             }
-            let pixel = screenPoint(point)
-            path.append(UIBezierPath(ovalIn: CGRect(x: pixel.x - 4, y: pixel.y - 4, width: 8, height: 8)))
-            if let previous = previous {
-                path.move(to: previous)
-                path.addLine(to: pixel)
-            }
-            previous = pixel
+            guard index > 0 || points.count >= 3 else { continue }
+            var a = points[(index + points.count - 1) % points.count]
+            var b = point
+            guard a.z > 0 || b.z > 0 else { continue }
+            if a.z < 0 { a += (b - a) * (-a.z / (b.z - a.z)) }
+            if b.z < 0 { b += (a - b) * (-b.z / (a.z - b.z)) }
+            guard a.w > 0 && b.w > 0 else { continue }
+            path.move(to: screenPoint(a))
+            path.addLine(to: screenPoint(b))
         }
         return path
     }
