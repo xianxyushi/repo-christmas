@@ -7,7 +7,12 @@ targets:
   ChristmasRepo:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - path: App
+        excludes:
+          - Scanner.metal
+      - path: App/Scanner.metal
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.christmas.repo.spike

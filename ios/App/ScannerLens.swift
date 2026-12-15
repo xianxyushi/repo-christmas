@@ -10,7 +10,9 @@ final class ScannerLens: MTKView {
         let gpu=MTLCreateSystemDefaultDevice()
         super.init(frame:.zero,device:gpu)
         isUserInteractionEnabled=false;isPaused=true
-        guard let gpu=gpu, let lib=gpu.makeDefaultLibrary() else{return}
+        guard let gpu=gpu,let url=Bundle.main.url(forResource:"Scanner",withExtension:"metal"),
+              let source=try? String(contentsOf:url,encoding:.utf8),
+              let lib=try? gpu.makeLibrary(source:source,options:nil) else{return}
         let desc=MTLRenderPipelineDescriptor()
         desc.vertexFunction=lib.makeFunction(name:"scannerVertex")
         desc.fragmentFunction=lib.makeFunction(name:"scannerFragment")
