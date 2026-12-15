@@ -1,6 +1,32 @@
 import ARKit
 import MetalKit
-final class ScannerLens: MTKView {
+final class ScannerLens: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var surface: CAMetalLayer { layer as! CAMetalLayer }
+    var device: MTLDevice? { surface.device }
+    private let worker=DispatchQueue(label:"quest.camera.render",qos:.userInitiated)
+    private var inFlight=false
+    private var generation=0
+    private var lastStamp:TimeInterval = -1
+    static func stalled(since:TimeInterval,now:TimeInterval)->Bool {now-since>=0.35}
+    private var lastProgress:TimeInterval?
+    private(set) var bypassed=false
+    private var active=false
+
+    func stop() {
+        if active { generation += 1 }
+        active=false
+        lastProgress=nil
+        isHidden=true
+    }
+    func retry() {stop();bypassed=false}
+    override func layoutSubviews(){
+        super.layoutSubviews()
+        guard !bounds.isEmpty else{return}
+        let scale=min(contentScaleFactor,1280/max(bounds.width,bounds.height))
+        let size=CGSize(width:round(bounds.width*scale),height:round(bounds.height*scale))
+        if surface.drawableSize != size {stop();surface.drawableSize=size}
+    }
     private var pipeline:MTLRenderPipelineState?
     private var queue:MTLCommandQueue?
     private var cache:CVMetalTextureCache?
@@ -32,43 +58,42 @@ final class ScannerLens: MTKView {
         return output
     }
     var corners:[SIMD2<Float>]=[]
-    private let slots=DispatchSemaphore(value:2)
     init(){
         let gpu=MTLCreateSystemDefaultDevice()
-        super.init(frame:.zero,device:gpu)
-        isUserInteractionEnabled=false;isPaused=true
+        super.init(frame:.zero)
+        isUserInteractionEnabled=false;isHidden=true
+        surface.device=gpu
+        surface.pixelFormat = .bgra8Unorm
+        surface.framebufferOnly=true
+        surface.allowsNextDrawableTimeout=true
         guard let gpu=gpu,
               let lib=try? gpu.makeLibrary(source:Self.kernel,options:nil) else{return}
         let desc=MTLRenderPipelineDescriptor()
         desc.vertexFunction=lib.makeFunction(name:"scannerVertex")
         desc.fragmentFunction=lib.makeFunction(name:"scannerFragment")
-        desc.colorAttachments[0].pixelFormat=colorPixelFormat
+        desc.colorAttachments[0].pixelFormat=surface.pixelFormat
         pipeline=try? gpu.makeRenderPipelineState(descriptor:desc)
         queue=gpu.makeCommandQueue()
         CVMetalTextureCacheCreate(nil,nil,gpu,nil,&cache)
     }
     required init(coder:NSCoder){fatalError()}
     func warp(_ p:CGPoint)->CGPoint {
-        guard available else{return p}
+        guard available,!isHidden else{return p}
         let w=bounds.width,h=bounds.height, dx=p.x-w/2,dy=p.y-h/2
         let radius=4*(dx*dx+dy*dy)/max(1,w*w+h*h)
         let k=CGFloat(strength),factor=(1-k*min(radius,1))/(1-k)
         return CGPoint(x:w/2+dx*factor,y:h/2+dy*factor)
     }
     func render(_ frame:ARFrame,orientation:UIInterfaceOrientation) {
-        guard !bounds.isEmpty,let cache=cache,let pipeline=pipeline,let command=queue?.makeCommandBuffer() else{return}
-        guard slots.wait(timeout:.now()) == .success else{return}
-        var submitted=false
-        defer { if !submitted {slots.signal()} }
+        guard available,!bypassed,!bounds.isEmpty,let cache,let pipeline,let queue else {stop();return}
+        layoutIfNeeded()
+        let now=CACurrentMediaTime()
+        if let lastProgress,Self.stalled(since:lastProgress,now:now) {bypassed=true;stop();return}
+        if !active {active=true; lastProgress=now}
+        guard !inFlight,frame.timestamp != lastStamp else{return}
+        lastStamp=frame.timestamp
         let buffer=frame.capturedImage
-        guard CVPixelBufferGetPlaneCount(buffer)==2 else{return}
-        var refs:[CVMetalTexture]=[]
-        for i in 0...1 {
-            var ref:CVMetalTexture?
-            CVMetalTextureCacheCreateTextureFromImage(nil,cache,buffer,nil,i==0 ? .r8Unorm : .rg8Unorm,CVPixelBufferGetWidthOfPlane(buffer,i),CVPixelBufferGetHeightOfPlane(buffer,i),i,&ref)
-            guard let ref=ref else{return};refs.append(ref)
-        }
-        guard let drawable=currentDrawable, let pass=currentRenderPassDescriptor,let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{return}
+        guard CVPixelBufferGetPlaneCount(buffer)==2 else{stop();return}
         let t=frame.displayTransform(for:orientation,viewportSize:bounds.size).inverted()
         let w=Float(bounds.width),h=Float(bounds.height),r=sqrt(w*w+h*h)
         // Use the unwarped camera projection to generate a world ray per pixel.
@@ -84,20 +109,15 @@ final class ScannerLens: MTKView {
         }
         let origin=ray(-1,1)
         let count = floorLevel != nil && corners.count <= 32 && effects.x > 0 ? corners.count : 0
-        var depth:CVMetalTexture?
-        if count >= 3,let map=(frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap {
-            CVMetalTextureCacheCreateTextureFromImage(nil,cache,map,nil,.r32Float,CVPixelBufferGetWidth(map),CVPixelBufferGetHeight(map),0,&depth)
-        }
-        if let depth {refs.append(depth)}
-        encoder.setFragmentTexture(CVMetalTextureGetTexture(depth ?? refs[0]),index:2)
+        let depthMap:CVPixelBuffer? = count>=3 ? (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap : nil
         var uniforms=[SIMD4<Float>(Float(t.a),Float(t.c),Float(t.tx),0),SIMD4<Float>(Float(t.b),Float(t.d),Float(t.ty),0),SIMD4<Float>(2*w/r,2*h/r,strength,0)]
         uniforms.append(SIMD4(effects,Float(frame.timestamp.truncatingRemainder(dividingBy:120))))
         uniforms.append(inverseView.columns.3)
         uniforms.append(origin)
         uniforms.append(ray(1,1)-origin)
         uniforms.append(ray(-1,-1)-origin)
-        let surfaces = depth == nil && count>=3 ? blockers(frame) : []
-        uniforms.append(SIMD4(floorLevel ?? 0,Float(count),depth == nil ? 0 : 1,Float(openings.count)))
+        let surfaces = depthMap == nil && count>=3 ? blockers(frame) : []
+        uniforms.append(SIMD4(floorLevel ?? 0,Float(count),depthMap == nil ? 0 : 1,Float(openings.count)))
         uniforms.append(SIMD4<Float>(Float(surfaces.count/3),0,0,0))
         for i in 0..<count {
             let a=corners[i], b=corners[(i+1)%count]
@@ -105,13 +125,55 @@ final class ScannerLens: MTKView {
         }
         uniforms.append(contentsOf:openings)
         uniforms.append(contentsOf:surfaces)
-        encoder.setRenderPipelineState(pipeline)
-        for i in 0...1 {encoder.setFragmentTexture(CVMetalTextureGetTexture(refs[i]),index:i)}
-        uniforms.withUnsafeBufferPointer{encoder.setFragmentBytes($0.baseAddress!,length:$0.count*16,index:0)}
-        encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3);encoder.endEncoding()
-        submitted=true
-        command.addCompletedHandler{[refs,slots] _ in withExtendedLifetime(refs){};slots.signal() }
-        command.present(drawable);command.commit()
+        // Snapshot value types and pixel buffers only. Neither ARFrame nor UIKit
+        // belongs on the worker. Drop intervening frames instead of queuing them.
+        let token=generation, layer=surface, constants=uniforms
+        inFlight=true
+        let finish:(Bool)->Void = { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self else{return}
+                self.inFlight=false
+                guard token==self.generation else{return}
+                let end=CACurrentMediaTime()
+                guard ok,!ScannerLens.stalled(since:now,now:end) else{self.bypassed=true;self.stop();return}
+                self.lastProgress=end
+                self.isHidden=false
+            }
+        }
+        worker.async {
+            autoreleasepool {
+                func texture(_ image:CVPixelBuffer,_ format:MTLPixelFormat,_ index:Int)->CVMetalTexture? {
+                    let planar=CVPixelBufferIsPlanar(image)
+                    let w=planar ? CVPixelBufferGetWidthOfPlane(image,index) : CVPixelBufferGetWidth(image)
+                    let h=planar ? CVPixelBufferGetHeightOfPlane(image,index) : CVPixelBufferGetHeight(image)
+                    var ref:CVMetalTexture?
+                    CVMetalTextureCacheCreateTextureFromImage(nil,cache,image,nil,format,w,h,index,&ref)
+                    return ref
+                }
+                guard let luma=texture(buffer,.r8Unorm,0),let chroma=texture(buffer,.rg8Unorm,1),
+                      let target=layer.nextDrawable(),let command=queue.makeCommandBuffer() else{finish(false);return}
+                let depth=depthMap.flatMap{texture($0,.r32Float,0)}
+                let refs=[luma,chroma,depth ?? luma]
+                let pass=MTLRenderPassDescriptor()
+                pass.colorAttachments[0].texture=target.texture
+                pass.colorAttachments[0].loadAction = .dontCare
+                pass.colorAttachments[0].storeAction = .store
+                guard let encoder=command.makeRenderCommandEncoder(descriptor:pass) else{finish(false);return}
+                encoder.setRenderPipelineState(pipeline)
+                for i in refs.indices {encoder.setFragmentTexture(CVMetalTextureGetTexture(refs[i]),index:i)}
+                var args=constants
+                if depth == nil {args[8].z=0}
+                args.withUnsafeBufferPointer{encoder.setFragmentBytes($0.baseAddress!,length:$0.count*16,index:0)}
+                encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+                encoder.endEncoding()
+                command.addCompletedHandler { result in
+                    withExtendedLifetime(refs){}
+                    finish(result.status == .completed)
+                }
+                command.present(target)
+                command.commit()
+            }
+        }
     }
 }
 

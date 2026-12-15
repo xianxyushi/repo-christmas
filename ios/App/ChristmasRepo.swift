@@ -130,6 +130,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var cartVisible=false
     private let figureFinder = FigureFinder()
     private let imageContext = CIContext()
+    private let photoWorker=DispatchQueue(label:"quest.camera.photo",qos:.userInitiated)
+    private var nativeCamera=false
+    private var lastUIUpdate:TimeInterval=0
     private var hunt = HuntSetup()
     private let collector = GiftCollector()
     private var capture: CapturePlan?
@@ -146,10 +149,13 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var style = Look.allCases.map { $0.value }
     private func closeMenu() {
         style=Look.allCases.map { $0.value }
+        nativeCamera=menu.nativeCamera
+        lens.retry()
         menu.isHidden=true
     }
     @objc private func pauseHunt(){
         guard !busy, capture == nil, alignment == nil else{return}
+        lens.stop()
         view.bringSubviewToFront(menu)
         menu.show(true)
     }
@@ -226,6 +232,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
         super.viewDidLoad()
         camera.frame = view.bounds
         camera.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        camera.preferredFramesPerSecond=30
+        camera.antialiasingMode = .none
         camera.scene = SCNScene()
         camera.automaticallyUpdatesLighting = false
         camera.session.delegate = self
@@ -263,7 +271,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
             let mode=ProcessInfo.processInfo.arguments[n+1]
             if mode=="menu" {
                 let checks=reviewRoomChecks()
-                let report = "Rooms: \(checks), GPU: \(lens.device != nil), Metal: \(lens.available), background: \(menu.hasScenery)"
+                let cameraChecks=ScannerLens.stalled(since:1,now:1.36) && !ScannerLens.stalled(since:1,now:1.03)
+                let reportCamera=cameraChecks ? "pass" : "fail"
+                let report = "Camera timeout: \(reportCamera), Rooms: \(checks), GPU: \(lens.device != nil), Metal: \(lens.available), background: \(menu.hasScenery)"
                 try? report.write(to:documents.appendingPathComponent("render.txt"),atomically:true,encoding:.utf8)
             }
             lens.isHidden=true;previewRoom();state.text="Гостиная";hint.text=nil;crosshair.isHidden=true
@@ -495,6 +505,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
 
     @objc private func changeSection() {
         toolsDock.isHidden = !editorVisible
+        lastUIUpdate=0
         let roomSection = section.selectedSegmentIndex == 1
         cacheControls.isHidden = section.selectedSegmentIndex != 0
         huntControls.isHidden = section.selectedSegmentIndex != 2
@@ -963,23 +974,28 @@ final class HuntController: UIViewController, ARSessionDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        guard menu.isHidden else{return}
+        guard menu.isHidden, UIApplication.shared.applicationState == .active else{lens.stop();return}
         let clean = capture != nil || alignment != nil
         gear.isHidden=clean
         editor.isHidden = !editorVisible && !clean
-        lens.strength = clean ? 0 : style[0]*0.002
-        lens.effects = clean ? .zero : SIMD3(editorVisible ? 0 : style[1],style[2],editorVisible ? 0 : style[3])/100
-        lens.floorLevel=nil
-        lens.openings=[]
-        if !editorVisible,!restoring,!failed,let activeRoom,let level=rooms.first(where:{$0.id==activeRoom}),
-           let f=trackedFrame(), room(at:f.camera.transform.columns.3)==activeRoom {
-            lens.floorLevel=level.floorY
-            lens.openings=(level.passages ?? []).map{SIMD4($0.center.x,$0.center.z,$0.width/2,$0.height)}
-            lens.corners=level.polygon.map {SIMD2($0.x,$0.z)}
-        }
-        if let frame=camera.session.currentFrame, let orientation=view.window?.windowScene?.interfaceOrientation {
+        let heat=ProcessInfo.processInfo.thermalState
+        let wantsEffects = !nativeCamera && !clean && !editorVisible && !lens.bypassed
+            && heat != .serious && heat != .critical && !failed && !restoring
+            && presentedViewController == nil && style.contains(where:{$0>0})
+        if wantsEffects,let frame=camera.session.currentFrame,
+           let orientation=view.window?.windowScene?.interfaceOrientation,orientation.isLandscape {
+            lens.strength = style[0]*0.002
+            lens.effects = SIMD3(style[1],style[2],style[3])/100
+            lens.floorLevel=nil
+            lens.openings=[]
+            if !editorVisible,!restoring,!failed,let activeRoom,let level=rooms.first(where:{$0.id==activeRoom}),
+               let f=trackedFrame(), room(at:f.camera.transform.columns.3)==activeRoom {
+                lens.floorLevel=level.floorY
+                lens.openings=(level.passages ?? []).map{SIMD4($0.center.x,$0.center.z,$0.width/2,$0.height)}
+                lens.corners=level.polygon.map {SIMD2($0.x,$0.z)}
+            }
             lens.render(frame,orientation:orientation)
-        }
+        } else {lens.stop()}
         toolsDock.isHidden = !editorVisible
         for badge in badges.values { badge.isHidden = true }
         outline.path = nil
@@ -998,31 +1014,35 @@ final class HuntController: UIViewController, ARSessionDelegate {
         editor.isEnabled = !busy
         panel.isUserInteractionEnabled = !busy
         toolsDock.isUserInteractionEnabled = !busy
-        doorway.isHidden = drawingRoom || selectedRoom == nil
-        doorway.isEnabled = ready
-        doorway.configuration?.title = "Проём  ·  \(selectedRoom?.passages?.count ?? 0)"
-        corner.isHidden = !drawingRoom
-        floorButton.isHidden = !drawingRoom || (floorHeight != nil && !draft.isEmpty)
-        undo.isHidden = draft.isEmpty
-        finishRoom.isHidden = draft.count < 3
-        choose.isEnabled = ready
-        place.isEnabled = ready
-        assign.isEnabled = ready && selectedIndex != nil && !rooms.isEmpty
-        floorButton.isEnabled = ready && draft.isEmpty
-        roomList.isEnabled = ready
-        roomList.configuration?.title = (selectedRoom?.name ?? "Новая комната") + " ▾"
-        corner.isEnabled = ready && drawingRoom && floorHeight != nil
-        finishRoom.isEnabled = ready && draft.count >= 3
-        undo.isEnabled = ready && !draft.isEmpty
-        save.isEnabled = ready && ((baseMap != nil && Set(caches.map(\.anchorID)) == baseAnchors) || frame.map(mappingReady) == true)
-        slider.isEnabled = ready && (placing || !adjustment.changesPosition)
-        smaller.isEnabled = slider.isEnabled && slider.value > slider.minimumValue
-        larger.isEnabled = slider.isEnabled && slider.value < slider.maximumValue
-        let cache = selectedIndex.map { caches[$0] }
-        let assigned = rooms.first { $0.id == cache?.roomID }?.name ?? "Без комнаты"
-        assign.configuration?.title = cache == nil ? "Комната" : assigned
-        choose.configuration?.title = cache?.name ?? "Список тайников"
-        place.configuration?.title = placing ? "Поставить" : "Переместить"
+        let uiNow=CACurrentMediaTime()
+        if editorVisible && (uiNow-lastUIUpdate>0.10 || !ready) {
+            lastUIUpdate=uiNow
+            doorway.isHidden = drawingRoom || selectedRoom == nil
+            doorway.isEnabled = ready
+            doorway.configuration?.title = "Проём  ·  \(selectedRoom?.passages?.count ?? 0)"
+            corner.isHidden = !drawingRoom
+            floorButton.isHidden = !drawingRoom || (floorHeight != nil && !draft.isEmpty)
+            undo.isHidden = draft.isEmpty
+            finishRoom.isHidden = draft.count < 3
+            choose.isEnabled = ready
+            place.isEnabled = ready
+            assign.isEnabled = ready && selectedIndex != nil && !rooms.isEmpty
+            floorButton.isEnabled = ready && draft.isEmpty
+            roomList.isEnabled = ready
+            roomList.configuration?.title = (selectedRoom?.name ?? "Новая комната") + " ▾"
+            corner.isEnabled = ready && drawingRoom && floorHeight != nil
+            finishRoom.isEnabled = ready && draft.count >= 3
+            undo.isEnabled = ready && !draft.isEmpty
+            save.isEnabled = ready && ((baseMap != nil && Set(caches.map(\.anchorID)) == baseAnchors) || frame.map(mappingReady) == true)
+            slider.isEnabled = ready && (placing || !adjustment.changesPosition)
+            smaller.isEnabled = slider.isEnabled && slider.value > slider.minimumValue
+            larger.isEnabled = slider.isEnabled && slider.value < slider.maximumValue
+            let cache = selectedIndex.map { caches[$0] }
+            let assigned = rooms.first { $0.id == cache?.roomID }?.name ?? "Без комнаты"
+            assign.configuration?.title = cache == nil ? "Комната" : assigned
+            choose.configuration?.title = cache?.name ?? "Список тайников"
+            place.configuration?.title = placing ? "Поставить" : "Переместить"
+        }
 
         guard !failed else { return }
         guard let frame = frame else {
@@ -1031,8 +1051,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
             state.text = restoring ? "Восстанавливаю привязку…" : "Определяю положение телефона…"
             return
         }
-        let cacheIDs = Set(caches.map(\.anchorID))
         if restoring {
+            let cacheIDs = Set(caches.map(\.anchorID))
             guard cacheIDs.isSubset(of: Set(frame.anchors.map(\.identifier))) else {
                 state.text = "Восстанавливаю привязку…"
                 return
@@ -1289,7 +1309,7 @@ extension HuntController {
         panel.isHidden = false; editor.configuration?.title = "Игрок"; changeSection()
     }
     @objc private func takeReference() {
-        guard let plan = capture, let frame = trackedFrame(), let orientation = view.window?.windowScene?.interfaceOrientation else { return }
+        guard !busy,let plan = capture, let frame = trackedFrame(), let orientation = view.window?.windowScene?.interfaceOrientation else { return }
         let size = camera.bounds.size
         let box = captureGuide.frame
         let unit = CGRect(x:box.minX/size.width,y:box.minY/size.height,width:box.width/size.width,height:box.height/size.height)
@@ -1297,8 +1317,24 @@ extension HuntController {
         let img = CIImage(cvPixelBuffer:frame.capturedImage)
         let extent = img.extent
         let rect = CGRect(x:sensor.minX*extent.width,y:(1-sensor.maxY)*extent.height,width:sensor.width*extent.width,height:sensor.height*extent.height)
-        guard let cg = imageContext.createCGImage(img,from:rect), let data = UIImage(cgImage:cg).jpegData(compressionQuality:0.88) else { return }
-        let photo = HuntPhoto(owner:plan.owner,width:plan.width,jpeg:data,kind:plan.kind)
+        busy=true
+        shoot.isEnabled=false
+        editor.isEnabled=false
+        hint.text="Обрабатываю снимок…"
+        let context=imageContext
+        photoWorker.async { [weak self] in
+            let data=context.createCGImage(img,from:rect).flatMap{UIImage(cgImage:$0).jpegData(compressionQuality:0.88)}
+            DispatchQueue.main.async {
+                guard let self else{return}
+                self.busy=false
+                self.shoot.isEnabled=true
+                guard let data else {self.hint.text="Не удалось обработать кадр. Повторите снимок.";return}
+                self.finishPhoto(HuntPhoto(owner:plan.owner,width:plan.width,jpeg:data,kind:plan.kind))
+            }
+        }
+    }
+
+    private func finishPhoto(_ photo:HuntPhoto) {
         endCapture()
         func accept() {
             hunt.photos.append(photo); applyReferences(); saveSetup()

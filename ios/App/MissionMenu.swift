@@ -67,6 +67,8 @@ private final class Meter:UIControl {
 final class MissionMenu:UIView {
     var start:((Bool)->Void)?
     var resume:(()->Void)?
+    private(set) var nativeCamera=UserDefaults.standard.bool(forKey:"camera.native")
+    private func cameraTitle()->String { nativeCamera ? "КАМЕРА · БЕЗ ЭФФЕКТОВ" : "КАМЕРА · АВТО" }
     private var paused=false
     private var graphics=false
     private let scenery=UIImageView()
@@ -96,6 +98,9 @@ final class MissionMenu:UIView {
         controls.axis = .vertical;controls.spacing=7;controls.distribution = .fillEqually
         for opt in Look.allCases {controls.addArrangedSubview(Meter(opt))}
         controls.addArrangedSubview(link("СБРОСИТЬ НАСТРОЙКИ"){[weak self] in
+            self?.nativeCamera=false
+            UserDefaults.standard.removeObject(forKey:"camera.native")
+            (self?.nav.arrangedSubviews.first as? UIButton)?.setTitle(self?.cameraTitle(),for:.normal)
             for opt in Look.allCases {UserDefaults.standard.removeObject(forKey:opt.key)}
             self?.controls.arrangedSubviews.forEach{$0.setNeedsLayout()}
         })
@@ -117,11 +122,16 @@ final class MissionMenu:UIView {
         dim.isHidden = !settings;scenery.isHidden=settings;fade.isHidden=settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : "Я.Е.Ь.О."
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.4.1"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.4.2"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
-            let item=link("▸  ГРАФИКА"){}
-            item.isEnabled=false;item.setTitleColor(.white,for:.disabled)
+            let item=link(cameraTitle()){[weak self] in
+                guard let self else{return}
+                self.nativeCamera.toggle()
+                UserDefaults.standard.set(self.nativeCamera,forKey:"camera.native")
+                (self.nav.arrangedSubviews.first as? UIButton)?.setTitle(self.cameraTitle(),for:.normal)
+            }
+            item.setTitleColor(amber,for:.normal)
             nav.addArrangedSubview(item)
             nav.addArrangedSubview(link("НАЗАД"){[weak self] in guard let self else{return};self.show(self.paused)})
         } else {

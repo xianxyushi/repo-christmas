@@ -63,6 +63,7 @@ jobs:
               if [ "$mode" = menu ]; then
                 cp "$(xcrun simctl get_app_container "$sim" "$app" data)/Documents/render.txt" "$out/render.txt"
                 cat "$out/render.txt"
+                grep -q "Camera timeout: pass" "$out/render.txt"
                 grep -q "Rooms: true" "$out/render.txt"
                 if grep -q "GPU: true" "$out/render.txt"; then
                   grep -q "Metal: true" "$out/render.txt"
