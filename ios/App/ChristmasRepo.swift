@@ -326,6 +326,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             }
             lens.isHidden=true;previewRoom();state.text="Гостиная";hint.text=nil;crosshair.isHidden=true
             menu.isHidden = mode != "menu" && mode != "graphics"
+            if mode=="survey" {startSurvey();return}
             if mode=="pause" {menu.show(true)}
             if mode=="graphics" {menu.show(false,settings:true)}
             editor.isHidden = !["room","numbers","cache","fine","corners","collect"].contains(mode)

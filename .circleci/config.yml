@@ -55,7 +55,7 @@ jobs:
             app=local.christmas.repo.spike
             xcrun simctl install "$sim" "$TMPDIR/preview-products/ChristmasRepo.app"
             xcrun simctl privacy "$sim" grant camera "$app"
-            for mode in menu pause graphics player room corners collect cache fine numbers; do
+            for mode in menu survey pause graphics player room corners collect cache fine numbers; do
               xcrun simctl launch "$sim" "$app" -review "$mode"
               sleep 3
               xcrun simctl io "$sim" screenshot "$out/$mode.png"
@@ -75,7 +75,7 @@ jobs:
               fi
               xcrun simctl terminate "$sim" "$app"
             done
-            (cd "$out" && zip -q Screens.zip drive.jpg pause.jpg menu.jpg graphics.jpg player.jpg cache.jpg fine.jpg numbers.jpg room.jpg corners.jpg collect.jpg)
+            (cd "$out" && zip -q Screens.zip survey.jpg drive.jpg pause.jpg menu.jpg graphics.jpg player.jpg cache.jpg fine.jpg numbers.jpg room.jpg corners.jpg collect.jpg)
       - store_artifacts:
           path: artifacts
           destination: review

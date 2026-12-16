@@ -118,12 +118,14 @@ final class ScannerLens: UIView {
                     withExtendedLifetime(refs){}
                     finish(result.status == .completed)
                 }
+                #if !targetEnvironment(simulator)
                 if let report {
                     target.addPresentedHandler { drawable in
                         let time=drawable.presentedTime
                         DispatchQueue.main.async { report(time) }
                     }
                 }
+                #endif
                 command.present(target)
                 command.commit()
             }
