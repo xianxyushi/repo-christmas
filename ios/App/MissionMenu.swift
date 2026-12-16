@@ -72,7 +72,34 @@ final class MissionMenu:UIView {
     private var paused=false
     private var graphics=false
     private let scenery=ConvoyScene()
-    override var isHidden:Bool {didSet {scenery.isPlaying = !isHidden && !graphics}}
+    private let mark=UIImageView()
+    private func setupMark(){
+        guard let url=Bundle.main.url(forResource:"Convoy",withExtension:"webp"),
+              let source=UIImage(contentsOfFile:url.path) else{return}
+        let f=UIGraphicsImageRendererFormat();f.scale=1
+        mark.image=UIGraphicsImageRenderer(size:CGSize(width:1024,height:180),format:f).image{ctx in
+            let c=ctx.cgContext
+            c.translateBy(x:-154,y:-108)
+            c.scaleBy(x:2,y:2)
+            func shape(_ v:[CGFloat]){
+                c.move(to:CGPoint(x:v[0],y:v[1]))
+                for i in stride(from:2,to:v.count,by:2){c.addLine(to:CGPoint(x:v[i],y:v[i+1]))}
+                c.closePath()
+            }
+            shape([89,81,94,66,156,64,164,66,168,79])
+            shape([82,141,86,96,164,94,162,100,146,109,161,140,140,140,116,111,105,111,102,141])
+            shape([214,77,215,63,295,61,292,76])
+            shape([209,137,211,93,294,91,291,105,232,106,231,123,292,122,290,137])
+            shape([342,74,345,60,417,59,424,62,426,73])
+            shape([340,135,341,90,425,89,421,103,361,104,360,135])
+            shape([464,73,468,62,475,58,539,58,548,62,549,72])
+            shape([463,88,484,88,484,119,529,119,529,87,549,87,549,125,542,135,473,135,463,126])
+            for (x,y) in [(176,123),(308,121),(430,119),(566,118)] {c.addRect(CGRect(x:x,y:y,width:17,height:17))}
+            c.clip();source.draw(in:CGRect(x:0,y:0,width:1024,height:576))
+        }
+        mark.contentMode = .scaleAspectFit;addSubview(mark);glow(mark,.black,5)
+    }
+    override var isHidden:Bool {didSet {scenery.isPlaying = !isHidden && !graphics && !paused}}
     var hasScenery:Bool {scenery.ready}
     private let fade=CAGradientLayer()
     private let title=UILabel(), subtitle=UILabel()
@@ -84,7 +111,7 @@ final class MissionMenu:UIView {
         backgroundColor = .clear
         addSubview(scenery)
         fade.colors=[UIColor.black.cgColor,UIColor(white:0.008,alpha:1).cgColor,UIColor.black.withAlphaComponent(0.4).cgColor,UIColor.black.withAlphaComponent(0.04).cgColor]
-        layer.addSublayer(fade)
+        layer.addSublayer(fade);setupMark()
         dim.backgroundColor=UIColor.black.withAlphaComponent(0.89);addSubview(dim)
         for l in [title,subtitle] {
             l.textColor=amber;l.adjustsFontSizeToFitWidth=true;l.minimumScaleFactor=0.42
@@ -116,10 +143,13 @@ final class MissionMenu:UIView {
     }
     func show(_ pause:Bool,settings:Bool=false){
         paused=pause;graphics=settings;isHidden=false
-        dim.isHidden = !settings;scenery.isHidden=settings;scenery.isPlaying = !settings;fade.isHidden=settings
+        dim.isHidden = !settings && !pause;dim.backgroundColor=UIColor.black.withAlphaComponent(settings ? 0.89 : 0.78)
+        scenery.isHidden=settings || pause;scenery.isPlaying = !settings && !pause;fade.isHidden=settings || pause
+        mark.isHidden=pause || settings;title.isHidden = !mark.isHidden && mark.image != nil
+        subtitle.isHidden=pause && !settings
         scroll.isHidden = !settings
-        title.text=settings ? "НАСТРОЙКИ" : "Я.Е.Ь.О."
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.1"
+        title.text=settings ? "НАСТРОЙКИ" : (pause ? "МЕНЮ" : "Я.Е.Ь.О.")
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.2"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in
@@ -133,9 +163,10 @@ final class MissionMenu:UIView {
             nav.addArrangedSubview(link("НАЗАД"){[weak self] in guard let self else{return};self.show(self.paused)})
         } else {
             if pause {nav.addArrangedSubview(link("ПРОДОЛЖИТЬ"){[weak self] in self?.resume?()})}
-            nav.addArrangedSubview(link("ИГРАТЬ"){[weak self] in self?.start?(false)})
+            if !pause {nav.addArrangedSubview(link("ИГРАТЬ"){[weak self] in self?.start?(false)})}
             nav.addArrangedSubview(link("РЕДАКТОР"){[weak self] in self?.start?(true)})
             nav.addArrangedSubview(link("НАСТРОЙКИ"){[weak self] in guard let self else{return};self.show(self.paused,settings:true)})
+            if pause {nav.addArrangedSubview(link("ГЛАВНОЕ МЕНЮ"){[weak self] in self?.show(false)})}
             let first=nav.arrangedSubviews.first as? UIButton
             first?.setTitleColor(.white,for:.normal)
             if let first {glow(first,.white,4)}
@@ -151,13 +182,14 @@ final class MissionMenu:UIView {
         fade.locations=[0,0.12,0.43,0.65]
         CATransaction.commit()
         dim.frame=bounds
+        mark.frame=CGRect(x:x,y:y+h*0.08,width:min(w*0.50,h*1.14),height:h*0.21)
         let heading=min(46,h*0.125)
-        title.font=huntFont(graphics ? heading : h*0.21,.black)
-        title.frame=CGRect(x:x,y:y+h*0.055,width:w*0.38,height:h*(graphics ? 0.16 : 0.25))
+        title.font=huntFont(graphics || paused ? heading : h*0.21,.black)
+        title.frame=CGRect(x:paused && !graphics ? x+w*0.13 : x,y:y+h*0.055,width:w*0.38,height:h*(graphics ? 0.16 : 0.25))
         subtitle.font=huntFont(graphics ? heading : 16,.bold)
         subtitle.frame=graphics ? CGRect(x:f.minX+w*0.46,y:y+h*0.055,width:w*0.5,height:h*0.16) : CGRect(x:x,y:y+h*0.30,width:w*0.43,height:24)
         let nh=min(54,max(44,h*0.135))*CGFloat(nav.arrangedSubviews.count)
-        nav.frame=CGRect(x:x,y:y+min(h*0.46,h-nh-6),width:w*0.34,height:nh)
+        nav.frame=CGRect(x:paused && !graphics ? x+w*0.13 : x,y:y+min(h*(paused ? 0.32 : 0.42),h-nh-6),width:w*0.34,height:nh)
         scroll.frame=CGRect(x:f.minX+w*0.46,y:y+h*0.23,width:w*0.51,height:h*0.75)
         controls.frame=CGRect(x:0,y:0,width:scroll.bounds.width-8,height:max(248,scroll.bounds.height))
         scroll.contentSize=controls.bounds.size

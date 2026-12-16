@@ -156,13 +156,13 @@ fragment float4 scannerFragment(V v [[stage_in]],texture2d<float> y [[texture(0)
     grade=(grade-.38)*1.13+.38;
     grade+=float3(-.035,.004,.065)*(1.-l)+float3(.075,.035,-.04)*l;
     rgb=mix(rgb,grade,u[3].x);
-    float spot=exp(-4.3*radius);
-    float3 lit=rgb*mix(float3(.51,.57,.76),float3(1.13,1.04,.87),spot);
+    float spot=exp(-5.4*radius);
+    float3 lit=rgb*mix(float3(.29,.32,.49),float3(1.15,1.05,.84),spot);
     lit+=float3(.065,.046,.017)*spot;
     rgb=mix(rgb,lit,lighting);
     float hash=fract(52.982*fract(dot(floor(v.pos.xy),float2(.06711,.005837))+floor(time*18.)*.013));
     rgb+=grain*((hash-.5)*.045-.014*sin(v.pos.y*2.094));
-    return float4(saturate(rgb*(1.-.42*lighting*radius)),1);
+    return float4(saturate(rgb*(1.-.61*lighting*radius)),1);
 }
 """
 }

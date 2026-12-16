@@ -145,10 +145,13 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var referenceImages = Set<ARReferenceImage>()
     private let lens = ScannerLens()
     private let menu = MissionMenu(frame:.zero)
+    private let hud=FieldHUD(frame:.zero)
+    private var gearTop:NSLayoutConstraint!
     private let gear = UIButton(type:.custom)
     private var style = Look.allCases.map { $0.value }
     private func closeMenu() {
         style=Look.allCases.map { $0.value }
+        hud.setNeedsLayout()
         nativeCamera=menu.nativeCamera
         lens.retry()
         menu.isHidden=true
@@ -284,13 +287,14 @@ final class HuntController: UIViewController, ARSessionDelegate {
             }
             lens.isHidden=true;previewRoom();state.text="Гостиная";hint.text=nil;crosshair.isHidden=true
             menu.isHidden = mode != "menu" && mode != "graphics"
+            if mode=="pause" {menu.show(true)}
             if mode=="graphics" {menu.show(false,settings:true)}
             editor.isHidden = !["room","numbers","cache","fine"].contains(mode)
             if !editor.isHidden {
                 panel.isHidden=false;tool=mode=="room" ? 1 : (mode=="numbers" ? 2 : 0);editor.configuration?.title="Игрок";changeSection()
             }
             if mode=="fine" {toggleFine()}
-            if mode=="player" {DispatchQueue.main.asyncAfter(deadline:.now()+0.4){
+            if mode=="player" {hud.isHidden=false;gearTop.constant=59;hud.update(500,9800,1,4,1.4);DispatchQueue.main.asyncAfter(deadline:.now()+0.4){
                 let rect=CGRect(x:self.camera.bounds.midX-30,y:self.camera.bounds.midY-40,width:60,height:80)
                 self.outline.path=self.targetCorners(rect).cgPath;self.film.path=self.highlights.cgPath
             }}
@@ -323,8 +327,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
         sliderLabel.font=huntFont(16)
         let labels = stack([state,hint],axis:.vertical)
         for label in [state,hint,crosshair] {glow(label,.black,3);label.shadowColor = .black;label.shadowOffset=CGSize(width:1,height:1)}
+        hud.frame=view.bounds;hud.autoresizingMask=[.flexibleWidth,.flexibleHeight];view.addSubview(hud);hud.isHidden=true
         gear.setImage(UIImage(systemName:"gearshape.fill",withConfiguration:UIImage.SymbolConfiguration(pointSize:23)),for:.normal)
-        gear.tintColor=UIColor(red:1,green:0.91,blue:0.75,alpha:1)
+        gear.tintColor=UIColor(red:0.77,green:0.85,blue:1,alpha:1)
         gear.accessibilityLabel="Меню";glow(gear,.black,3)
         gear.addTarget(self,action:#selector(pauseHunt),for:.touchUpInside)
         button(editor, "Редактор", #selector(toggleEditor))
@@ -387,11 +392,12 @@ final class HuntController: UIViewController, ARSessionDelegate {
             item.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(item)
         }
         let safe=view.safeAreaLayoutGuide
+        gearTop=gear.topAnchor.constraint(equalTo:labels.topAnchor)
         NSLayoutConstraint.activate([
             crosshair.centerXAnchor.constraint(equalTo:camera.centerXAnchor),crosshair.centerYAnchor.constraint(equalTo:camera.centerYAnchor),
             labels.leadingAnchor.constraint(equalTo:safe.leadingAnchor,constant:12),labels.topAnchor.constraint(equalTo:safe.topAnchor,constant:10),
             labels.widthAnchor.constraint(lessThanOrEqualTo:safe.widthAnchor,multiplier:0.6),
-            gear.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant:-6),gear.topAnchor.constraint(equalTo:labels.topAnchor),
+            gear.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant:-6),gearTop,
             gear.widthAnchor.constraint(equalToConstant:46),gear.heightAnchor.constraint(equalToConstant:46),
             editor.trailingAnchor.constraint(equalTo:gear.leadingAnchor,constant:-4),editor.topAnchor.constraint(equalTo:labels.topAnchor),
             toolsDock.leadingAnchor.constraint(equalTo:labels.leadingAnchor),toolsDock.bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:-10),
@@ -968,15 +974,19 @@ final class HuntController: UIViewController, ARSessionDelegate {
         guard menu.isHidden, UIApplication.shared.applicationState == .active else{lens.stop();return}
         let clean = capture != nil || alignment != nil
         gear.isHidden=clean
+        hud.isHidden=clean || editorVisible
+        if hud.isHidden {hud.board.isHidden=true}
+        gearTop.constant=hud.isHidden ? 0 : 59
         editor.isHidden = !editorVisible && !clean
         let heat=ProcessInfo.processInfo.thermalState
         let wantsEffects = !nativeCamera && !clean && !editorVisible && !lens.bypassed
             && heat != .serious && heat != .critical && !failed && !restoring
             && presentedViewController == nil && style.contains(where:{$0>0})
+        hud.light.isHidden = !wantsEffects || style[2]==0;hud.meter.isHidden=hud.light.isHidden || !hud.beam;hud.needle.isHidden=hud.meter.isHidden
         if wantsEffects,let frame=camera.session.currentFrame,
            let orientation=view.window?.windowScene?.interfaceOrientation,orientation.isLandscape {
             lens.strength = style[0]*0.002
-            lens.effects = SIMD3(style[1],style[2],style[3])/100
+            lens.effects = SIMD3(style[1],hud.beam ? style[2] : 0,style[3])/100
             lens.render(frame,orientation:orientation)
         } else {lens.stop()}
         toolsDock.isHidden = !editorVisible
@@ -994,7 +1004,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             crosshair.isHidden=true
             return
         }
-        crosshair.isHidden = !ready || (editorVisible && !placing && !editingRooms)
+        crosshair.isHidden = !editorVisible || !ready || (editorVisible && !placing && !editingRooms)
         editor.isEnabled = !busy
         panel.isUserInteractionEnabled = !busy
         toolsDock.isUserInteractionEnabled = !busy
@@ -1386,7 +1396,11 @@ extension HuntController {
         for (key,pose) in figureFinder.poses where allowed.contains(key) && poses[key] == nil && frame.timestamp-pose.time < 0.34 {
             poses[key] = pose
         }
-        var total = 0, delivered = 0
+        var total = 0, delivered = 0, done = 0
+        var nearest:Float?
+        var dots=[CGPoint]()
+        let t=frame.camera.transform.columns.3
+        let eye=SIMD3<Float>(t.x,t.y,t.z)
         for cache in caches {
             let value = cache.price ?? 0
             total += value
@@ -1399,7 +1413,7 @@ extension HuntController {
                 collector.updateSpot(cache.id,pose,floor:observedRoom?.floorY ?? floorHeight,height:cache.size.y)
             }
             switch collector.stage(cache.id) {
-            case .delivered: delivered += value
+            case .delivered: delivered += value; done += 1
             case .carried:
                 let resting=collector.spot(cache.id).flatMap { p -> SIMD3<Float>? in
                     guard let here=activeRoom,room(at:SIMD4(p,1)) == here else{return nil}
@@ -1411,7 +1425,18 @@ extension HuntController {
                     badge(id,text:"$\(value)",at:p + SIMD3(0,cache.size.y/2+0.025,0),projection:projection)
                 }
             case .hidden:
+                if let here=activeRoom,cache.roomID==here,let world=homes[cache.anchorID] {
+                    nearest=min(nearest ?? .infinity,simd_distance(eye,world))
+                    dots.append(CGPoint(x:CGFloat(world.x),y:CGFloat(world.z)))
+                }
                 if let p=pose,editorVisible {badge(id,text:"ВИЖУ",at:p.position+SIMD3(0,cache.size.y/2+0.025,0),projection:projection)}
+            }
+        }
+        if !editorVisible {
+            hud.update(delivered,total,done,caches.count,nearest)
+            if !hud.board.isHidden {
+                let paths=rooms.map{r in r.polygon.map{CGPoint(x:CGFloat($0.x),y:CGFloat($0.z))}}
+                hud.plan(paths,CGPoint(x:CGFloat(t.x),y:CGFloat(t.z)),dots,frame.timestamp)
             }
         }
         if let cart = cart {

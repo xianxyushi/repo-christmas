@@ -118,11 +118,11 @@ final class ConvoyScene: UIView {
             tire.cornerRadius=w*0.39;tire.backgroundColor=color(dark).cgColor
             let hub=add(tire,CGRect(x:w*0.67,y:h*0.18,width:w*0.28,height:h*0.62))
             hub.masksToBounds=true;hub.cornerRadius=w*0.14
-            hub.backgroundColor=color(0x978477,0.32).cgColor
+            hub.backgroundColor=color(0x978477,0.16).cgColor
             let rotor=add(hub,CGRect(x:0,y:0,width:h*0.62,height:h*0.62))
             rotor.position=CGPoint(x:hub.bounds.midX,y:hub.bounds.midY)
             let spindle=add(rotor,CGRect(x:0,y:h*0.25,width:h*0.62,height:h*0.12))
-            spindle.backgroundColor=color(0x443938,0.58).cgColor
+            spindle.backgroundColor=color(0x443938,0.31).cgColor
             animate(rotor,"transform.rotation.z",[0,-2*CGFloat.pi],0.87)
         }
         tire(28,516,105,154,0x655955)
@@ -130,6 +130,11 @@ final class ConvoyScene: UIView {
         tire(628,485,102,171,0x675a55)
         tire(552,490,121,192,0x554b41)
         tire(457,514,114,192,0x504840)
+        let base=raster(820,720){c in
+            c.addPath(poly([110,542,460,539,452,624,347,651,284,643,129,621]))
+            c.clip();source.draw(in:CGRect(x:-1200,y:-200,width:2048,height:1152))
+        }
+        add(truck,truck.bounds,base)
         let body=raster(820,720){c in
             c.addPath(poly([13,564,26,538,48,514,79,498,96,296,153,257,213,252,246,226,488,208,549,223,570,246,611,248,650,269,681,277,678,286,683,293,668,302,685,445,706,446,747,457,768,469,789,490,811,530,811,537,580,585,455,601,428,590,333,603,131,573,15,574]))
             c.addPath(poly([581,133,592,129,611,125,640,135,675,154,697,181,706,214,703,234,684,241,630,227,599,205]))
