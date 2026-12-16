@@ -10,6 +10,8 @@
 <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>NSCameraUsageDescription</key><string>Камера нужна для привязки жёлтой рамки к тайнику в квартире.</string>
+<key>UIFileSharingEnabled</key><true/>
+<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>UIRequiredDeviceCapabilities</key><array><string>arkit</string><string>arm64</string></array>
 <key>UIAppFonts</key><array><string>PerfectDOSVGA437.ttf</string></array>
 <key>UILaunchScreen</key><dict/>

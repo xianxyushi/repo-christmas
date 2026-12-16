@@ -13,6 +13,7 @@ final class ScannerLens: UIView {
     private(set) var bypassed=false
     private var active=false
 
+    var onPresent:((Double)->Void)?
     func stop() {
         if active { generation += 1 }
         active=false
@@ -75,6 +76,7 @@ final class ScannerLens: UIView {
         uniforms.append(SIMD4(effects,Float(frame.timestamp.truncatingRemainder(dividingBy:120))))
         // Snapshot value types and pixel buffers only. Neither ARFrame nor UIKit
         // belongs on the worker. Drop intervening frames instead of queuing them.
+        let report=onPresent
         let token=generation, layer=surface, constants=uniforms
         inFlight=true
         let finish:(Bool)->Void = { [weak self] ok in
@@ -115,6 +117,12 @@ final class ScannerLens: UIView {
                 command.addCompletedHandler { result in
                     withExtendedLifetime(refs){}
                     finish(result.status == .completed)
+                }
+                if let report {
+                    target.addPresentedHandler { drawable in
+                        let time=drawable.presentedTime
+                        DispatchQueue.main.async { report(time) }
+                    }
                 }
                 command.present(target)
                 command.commit()

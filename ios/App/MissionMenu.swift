@@ -66,6 +66,8 @@ private final class Meter:UIControl {
 
 final class MissionMenu:UIView {
     var start:((Bool)->Void)?
+    var survey:(()->Void)?
+    var meter=false
     var resume:(()->Void)?
     private(set) var nativeCamera=UserDefaults.standard.bool(forKey:"camera.native")
     private func cameraTitle()->String { nativeCamera ? "КАМЕРА · БЕЗ ЭФФЕКТОВ" : "КАМЕРА · АВТО" }
@@ -166,7 +168,7 @@ final class MissionMenu:UIView {
         subtitle.isHidden=pause && !settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : (pause ? "МЕНЮ" : "Я.Е.Ь.О.")
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.5"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.6.0"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in
@@ -177,6 +179,11 @@ final class MissionMenu:UIView {
             }
             item.setTitleColor(amber,for:.normal)
             nav.addArrangedSubview(item)
+            nav.addArrangedSubview(link(meter ? "СЧЁТЧИК FPS · ВКЛ" : "СЧЁТЧИК FPS · ВЫКЛ"){[weak self] in
+                guard let self else{return}
+                self.meter.toggle();self.show(self.paused,settings:true)
+            })
+            if !pause {nav.addArrangedSubview(link("СЪЁМКА КОМНАТЫ"){[weak self] in self?.survey?()})}
             nav.addArrangedSubview(link("НАЗАД"){[weak self] in guard let self else{return};self.show(self.paused)})
         } else {
             if pause {nav.addArrangedSubview(link("ПРОДОЛЖИТЬ"){[weak self] in self?.resume?()})}

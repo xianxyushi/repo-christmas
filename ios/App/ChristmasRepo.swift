@@ -149,7 +149,32 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var gearTop:NSLayoutConstraint!
     private let gear = UIButton(type:.custom)
     private var style = Look.allCases.map { $0.value }
+    private var survey:Survey?
+    private let meter=FrameMeter()
+    private func startSurvey(){
+        guard survey==nil,!busy else{return}
+        lens.stop()
+        let panel=Survey(frame:view.bounds)
+        panel.autoresizingMask=[.flexibleWidth,.flexibleHeight]
+        film.path=nil;outline.path=nil;preview.path=nil
+        for badge in badges.values {badge.isHidden=true}
+        menu.isHidden=true
+        view.bringSubviewToFront(camera)
+        view.addSubview(panel);survey=panel
+        panel.exit={ [weak self] in
+            guard let self else{return}
+            self.survey?.removeFromSuperview();self.survey=nil
+            self.view.sendSubviewToBack(self.camera)
+            self.view.bringSubviewToFront(self.menu)
+            self.menu.show(false,settings:true)
+        }
+    }
     private func closeMenu() {
+        lens.onPresent=nil
+        if menu.meter {
+            lens.onPresent={ [weak self] t in self?.meter.present(t) }
+            view.bringSubviewToFront(meter)
+        }
         style=Look.allCases.map { $0.value }
         hud.setNeedsLayout()
         nativeCamera=menu.nativeCamera
@@ -242,7 +267,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         super.viewDidLoad()
         camera.frame = view.bounds
         camera.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        camera.preferredFramesPerSecond=30
+        camera.preferredFramesPerSecond=60
         camera.antialiasingMode = .none
         camera.scene = SCNScene()
         camera.automaticallyUpdatesLighting = false
@@ -272,6 +297,16 @@ final class HuntController: UIViewController, ARSessionDelegate {
         shoot.isHidden = true
         menu.frame=view.bounds;menu.autoresizingMask=[.flexibleWidth,.flexibleHeight]
         view.addSubview(menu)
+        meter.isHidden=true;meter.font=huntFont(16,.bold)
+        meter.backgroundColor=UIColor.black.withAlphaComponent(0.75)
+        meter.textAlignment = .center
+        meter.isUserInteractionEnabled=false
+        meter.translatesAutoresizingMaskIntoConstraints=false
+        view.addSubview(meter)
+        NSLayoutConstraint.activate([meter.centerXAnchor.constraint(equalTo:view.centerXAnchor),
+            meter.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:4),
+            meter.heightAnchor.constraint(equalToConstant:24),meter.widthAnchor.constraint(equalToConstant:230)])
+        menu.survey={ [weak self] in self?.startSurvey() }
         menu.resume={ [weak self] in self?.closeMenu() }
         menu.start={ [weak self] edit in
             guard let self else{return}
@@ -319,7 +354,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         view.bringSubviewToFront(menu)
         loadSession()
         let link = CADisplayLink(target: self, selector: #selector(refresh))
-        link.preferredFramesPerSecond = 30
+        link.preferredFramesPerSecond = 60
         link.add(to: .main, forMode: .common)
         clock = link
     }
@@ -491,6 +526,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             return
         }
         let config = ARWorldTrackingConfiguration()
+        CameraRate.select(config)
         config.worldAlignment = .gravity
         config.planeDetection = [.horizontal]
         do {
@@ -1049,7 +1085,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        guard menu.isHidden, UIApplication.shared.applicationState == .active else{lens.stop();return}
+        guard UIApplication.shared.applicationState == .active else{lens.stop();survey?.stop();return}
+        if let survey {survey.sample(camera.session.currentFrame);return}
+        guard menu.isHidden else{lens.stop();meter.isHidden=true;return}
         let clean = capture != nil || alignment != nil
         save.isHidden = clean || !editorVisible
         if clean || !editorVisible {roomActions.isHidden=true;adjustments.isHidden=true}
@@ -1068,6 +1106,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             lens.effects = SIMD3(style[1],style[2],style[3])/100
             lens.render(frame,orientation:orientation)
         } else {lens.stop()}
+        meter.update(camera.session.currentFrame,metal:wantsEffects && !lens.isHidden,enabled:menu.meter && !editorVisible)
         toolsDock.isHidden = !editorVisible
         for badge in badges.values { badge.isHidden = true }
         film.path=nil;highlights=UIBezierPath()
@@ -1676,7 +1715,7 @@ extension HuntController {
                     self.alignment=AlignmentSession(names:[f.0.name,item.0.name],points:[f.1,item.1],anchors:map.anchors.filter{ids.contains($0.identifier)})
                     self.panel.isHidden=true;self.toolsDock.isHidden=true;self.editor.configuration?.title="Отмена"
                     self.restoring=false;self.failed=false;self.activeRoom=nil;self.candidateRoom=nil
-                    let cfg=ARWorldTrackingConfiguration();cfg.worldAlignment = .gravity;cfg.planeDetection=[.horizontal]
+                    let cfg=ARWorldTrackingConfiguration();CameraRate.select(cfg);cfg.worldAlignment = .gravity;cfg.planeDetection=[.horizontal]
                     cfg.detectionImages=self.referenceImages;cfg.maximumNumberOfTrackedImages=4
                     self.camera.session.run(cfg,options:[.resetTracking,.removeExistingAnchors])
                 })
