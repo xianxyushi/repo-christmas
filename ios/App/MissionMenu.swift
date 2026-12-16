@@ -73,7 +73,7 @@ final class MissionMenu:UIView {
     private var graphics=false
     private let scenery=ConvoyScene()
     override var isHidden:Bool {didSet {scenery.isPlaying = !isHidden && !graphics}}
-    var hasScenery:Bool {scenery.scene != nil}
+    var hasScenery:Bool {scenery.ready}
     private let fade=CAGradientLayer()
     private let title=UILabel(), subtitle=UILabel()
     private let nav=UIStackView(), controls=UIStackView()
@@ -119,7 +119,7 @@ final class MissionMenu:UIView {
         dim.isHidden = !settings;scenery.isHidden=settings;scenery.isPlaying = !settings;fade.isHidden=settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : "Я.Е.Ь.О."
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.0"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.1"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in
