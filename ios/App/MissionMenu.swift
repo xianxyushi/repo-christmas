@@ -79,42 +79,41 @@ final class MissionMenu:UIView {
         let f=UIGraphicsImageRendererFormat();f.scale=1
         mark.image=UIGraphicsImageRenderer(size:CGSize(width:1024,height:180),format:f).image{ctx in
             let c=ctx.cgContext
-            c.translateBy(x:-154,y:-108)
-            c.scaleBy(x:2,y:2)
-            func shape(_ v:[CGFloat]){
-                c.move(to:CGPoint(x:v[0],y:v[1]))
-                for i in stride(from:2,to:v.count,by:2){c.addLine(to:CGPoint(x:v[i],y:v[i+1]))}
-                c.closePath()
+            // Continuous metallic finish across the four stencil glyphs.
+            func paint(_ paths:[[CGFloat]], gold:Bool){
+                c.saveGState()
+                for v in paths {
+                    c.move(to:CGPoint(x:v[0],y:v[1]))
+                    for i in stride(from:2,to:v.count,by:2){c.addLine(to:CGPoint(x:v[i],y:v[i+1]))}
+                    c.closePath()
+                }
+                c.clip(using:.evenOdd)
+                let swatch=gold ? CGRect(x:694,y:125,width:138,height:19) : CGRect(x:435,y:250,width:135,height:20)
+                if let texture=source.cgImage?.cropping(to:swatch){
+                    UIImage(cgImage:texture).drawAsPattern(in:CGRect(x:0,y:0,width:1024,height:180))
+                }
+                let levels:[CGFloat]=gold ? [0.45,0.12,0.0,0.3] : [0.29,0.02,0.04,0.32]
+                let colors=levels.map{UIColor.black.withAlphaComponent($0).cgColor}
+                let g=CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:colors as CFArray,locations:nil)!
+                c.drawLinearGradient(g,start:CGPoint(x:0,y:gold ? 8:68),end:CGPoint(x:0,y:gold ? 42:166),options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+                c.restoreGState()
             }
-            shape([89,81,94,66,156,64,164,66,168,79])
-            shape([82,141,86,96,164,94,162,100,146,109,161,140,140,140,116,111,105,111,102,141])
-            shape([214,77,215,63,295,61,292,76])
-            shape([209,137,211,93,294,91,291,105,232,106,231,123,292,122,290,137])
-            shape([342,74,345,60,417,59,424,62,426,73])
-            shape([340,135,341,90,425,89,421,103,361,104,360,135])
-            shape([464,73,468,62,475,58,539,58,548,62,549,72])
-            shape([463,88,484,88,484,119,529,119,529,87,549,87,549,125,542,135,473,135,463,126])
-            for (x,y) in [(176,123),(308,121),(430,119),(566,118)] {c.addRect(CGRect(x:x,y:y,width:17,height:17))}
-            c.saveGState();c.clip()
-            let frame=CGRect(x:0,y:0,width:1024,height:576)
-            source.draw(in:frame)
-            c.restoreGState()
-            func patch(_ area:CGRect,_ dx:CGFloat,_ dy:CGFloat,_ sx:CGFloat,_ sy:CGFloat){
-                c.saveGState();c.clip(to:area);c.translateBy(x:dx,y:dy);c.scaleBy(x:sx,y:sy)
-                source.draw(in:frame);c.restoreGState()
+            c.translateBy(x:11,y:7)
+            c.concatenate(CGAffineTransform(a:1,b:-0.008,c:-0.035,d:1,tx:0,ty:8))
+            for i in 0..<4 {
+                c.saveGState();c.translateBy(x:CGFloat(i*252),y:0)
+                let bar:[CGFloat]=[0,35,3,18,12,7,24,4,146,4,159,9,167,20,169,35]
+                paint([i==1 ? [0,4,169,4,169,35,0,35]:bar,[190,123,220,123,220,154,190,154]],gold:true)
+                switch i {
+                case 0: paint([[0,62,169,62,169,154,131,154,131,92,93,92,45,154,0,154,49,92,23,92,10,86]],gold:false)
+                case 1: paint([[0,62,161,62,153,90,37,90,37,123,169,123,169,154,0,154]],gold:false)
+                case 2: paint([[0,62,37,62,37,80,147,80,161,86,169,98,169,135,161,148,147,154,0,154],[37,105,131,105,131,128,37,128]],gold:false)
+                default: paint([[0,62,37,62,37,122,132,122,132,62,169,62,169,131,162,145,148,154,21,154,7,147,0,133]],gold:false)
+                }
+                c.restoreGState()
             }
-            // Mirror the R, including the split crown. Form Ь with a closed lower bowl.
-            c.clear(CGRect(x:80,y:61,width:91,height:82))
-            c.saveGState()
-            shape([169,81,164,66,102,64,94,66,90,79])
-            shape([169,141,165,96,87,94,89,100,105,109,90,140,110,140,135,111,146,111,149,141])
-            c.clip();c.translateBy(x:251,y:0);c.scaleBy(x:-1,y:1);source.draw(in:frame);c.restoreGState()
-            c.clear(CGRect(x:337,y:86,width:90,height:51))
-            patch(CGRect(x:341,y:89,width:20,height:46),0,224,1,-1)
-            patch(CGRect(x:342,y:122,width:81,height:13),0,225,1,-1)
-            patch(CGRect(x:359,y:102,width:63,height:11),0,13,1,1)
-            patch(CGRect(x:405,y:107,width:18,height:21),-124,0,1,1)
         }
+        mark.accessibilityLabel="Я.Е.Ь.О."
         mark.contentMode = .scaleAspectFit;addSubview(mark);glow(mark,.black,5)
     }
     override var isHidden:Bool {didSet {scenery.isPlaying = !isHidden && !graphics && !paused}}
@@ -128,7 +127,7 @@ final class MissionMenu:UIView {
         super.init(frame:frame)
         backgroundColor = .clear
         addSubview(scenery)
-        fade.colors=[UIColor.black.cgColor,UIColor(white:0.008,alpha:1).cgColor,UIColor.black.withAlphaComponent(0.4).cgColor,UIColor.black.withAlphaComponent(0.04).cgColor]
+        fade.colors=[UIColor.black.cgColor,UIColor(white:0.03,alpha:0.95).cgColor,UIColor.black.withAlphaComponent(0.4).cgColor,UIColor.black.withAlphaComponent(0.04).cgColor]
         layer.addSublayer(fade);setupMark()
         dim.backgroundColor=UIColor.black.withAlphaComponent(0.89);addSubview(dim)
         for l in [title,subtitle] {
@@ -167,7 +166,7 @@ final class MissionMenu:UIView {
         subtitle.isHidden=pause && !settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : (pause ? "МЕНЮ" : "Я.Е.Ь.О.")
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.3"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.4"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in
@@ -197,10 +196,10 @@ final class MissionMenu:UIView {
         scenery.frame=bounds
         CATransaction.begin();CATransaction.setDisableActions(true)
         fade.frame=bounds;fade.startPoint=CGPoint(x:0,y:0.5);fade.endPoint=CGPoint(x:1,y:0.5)
-        fade.locations=[0,0.12,0.43,0.65]
+        fade.locations=[0,0.08,0.36,0.58]
         CATransaction.commit()
         dim.frame=bounds
-        mark.frame=CGRect(x:x,y:y+h*0.08,width:min(w*0.50,h*1.14),height:h*0.21)
+        mark.frame=CGRect(x:x,y:y+h*0.08,width:min(w*0.49,h*1.08),height:h*0.21)
         let heading=min(46,h*0.125)
         title.font=huntFont(graphics || paused ? heading : h*0.21,.black)
         title.frame=CGRect(x:paused && !graphics ? x+w*0.13 : x,y:y+h*0.055,width:w*0.38,height:h*(graphics ? 0.16 : 0.25))
