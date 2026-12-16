@@ -45,7 +45,7 @@ final class Survey: UIView {
     private var dir:URL?
     private var writing=false, recording=false
     private var count=0
-    private var next:TimeInterval=0
+    private var nextCaptureTime:TimeInterval=0
     private var last:simd_float4x4?
     private var tracking=false
     var exit:(()->Void)?
@@ -101,7 +101,7 @@ final class Survey: UIView {
             return
         }
         if !tracking {tracking=true;info.text="Кадров · \(count)     Медленно двигайтесь в сторону"}
-        guard frame.timestamp>=next else{return}
+        guard frame.timestamp>=nextCaptureTime else{return}
         let m=frame.camera.transform
         if let last,simd_distance(last.columns.3,m.columns.3)<0.075,
            simd_dot(last.columns.2,m.columns.2)>0.995 {return}
@@ -115,7 +115,7 @@ final class Survey: UIView {
         }
         let features=points
         let path=dir.appendingPathComponent(String(format:"%05d",count+1))
-        writing=true;next=stamp+0.32;last=m
+        writing=true;nextCaptureTime=stamp+0.32;last=m
         worker.async { [self] in
             do {
                 try autoreleasepool {
