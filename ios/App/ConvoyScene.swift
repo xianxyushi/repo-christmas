@@ -35,8 +35,8 @@ final class ConvoyScene: UIView {
         layer.addSublayer(stage)
         guard let url=Bundle.main.url(forResource:"Convoy",withExtension:"webp"),
               let input=UIImage(contentsOfFile:url.path),let original=CIImage(image:input) else{return}
-        let graded=original.applyingFilter("CIColorControls",parameters:["inputContrast":1.27,"inputBrightness":-0.085,"inputSaturation":1.13])
-        guard let bitmap=CIContext().createCGImage(graded,from:original.extent) else{return}
+        let graded=original.applyingFilter("CIColorControls",parameters:["inputContrast":1.04,"inputBrightness":-0.016,"inputSaturation":0.76])
+        guard let bitmap=CIContext(options:[.workingColorSpace:NSNull()]).createCGImage(graded,from:original.extent) else{return}
         let source=UIImage(cgImage:bitmap)
         func color(_ h:Int,_ a:CGFloat=1)->UIColor {
             UIColor(red:CGFloat(h>>16)/255,green:CGFloat((h>>8)&255)/255,blue:CGFloat(h&255)/255,alpha:a)
@@ -91,7 +91,7 @@ final class ConvoyScene: UIView {
         if let g=haze as? CAGradientLayer {g.startPoint=CGPoint(x:0.60,y:0);g.endPoint=CGPoint(x:0.91,y:0)}
         _=gradient(CGRect(x:0,y:748,width:4000,height:404),[color(0x74675b),color(0x57493f),color(0x372d2b)])
         let board=add(stage,CGRect(x:0,y:0,width:350,height:700))
-        for x in [9,329] {add(board,CGRect(x:x,y:180,width:10,height:485)).backgroundColor=color(0x514b45,0.72).cgColor}
+        for x in [9,329] {add(board,CGRect(x:x,y:180,width:10,height:570)).backgroundColor=color(0x514b45,0.72).cgColor}
         let sign=CAShapeLayer();sign.path=poly([0,0,350,68,350,292,0,269]);sign.fillColor=color(0x665f58,0.86).cgColor
         board.addSublayer(sign)
         let pass=CAKeyframeAnimation(keyPath:"position")
@@ -119,16 +119,16 @@ final class ConvoyScene: UIView {
             scale.fromValue=1.6;scale.toValue=0.16;scale.duration=a.duration
             scale.timeOffset=a.timeOffset;scale.repeatCount = .infinity;dash.add(scale,forKey:"depth")
         }
-        let spill=gradient(CGRect(x:1400,y:968,width:1430,height:335),[color(0xffffef),color(0xffed9e,0.42),color(0xffdf8f,0)],true)
+        let spill=gradient(CGRect(x:1420,y:967,width:1540,height:245),[color(0xffffef),color(0xffed9e,0.66),color(0xffdf8f,0)],true)
         animate(spill,"opacity",[1,0.9,0.97,0.94,1],1.7,true)
-        let shadow=gradient(CGRect(x:2300,y:719,width:1330,height:315),[color(0x1d141a,0.94),color(0x21171c,0)],true)
+        let shadow=gradient(CGRect(x:2300,y:765,width:1330,height:313),[color(0x130e11,1),color(0x21171c,0)],true)
         let lane=add(stage,CGRect(x:2590,y:206,width:820,height:720))
         let truck=add(lane,lane.bounds)
         truck.setAffineTransform(CGAffineTransform(scaleX:1.24,y:1.24))
         animate(truck,"transform.translation.x",[0,-10,2,11,0],10,true)
         let undercarriage=raster(820,720){c in
             c.addPath(poly([32,535,790,484,789,556,781,592,763,615,735,618,706,609,688,638,670,670,650,680,592,679,569,668,550,701,538,706,483,704,471,693,458,659,456,610,320,652,228,632,136,622,124,654,103,666,46,664,31,644,26,611]))
-            c.clip();source.draw(in:CGRect(x:-1200,y:-200,width:2048,height:1152))
+            c.clip();source.draw(in:CGRect(x:-1200,y:-200,width:2048,height:1152));c.setFillColor(color(0x171420,0.28).cgColor);c.fill(CGRect(x:0,y:0,width:820,height:720))
         }
         add(truck,truck.bounds,undercarriage)
         let body=raster(820,720){c in
@@ -137,6 +137,7 @@ final class ConvoyScene: UIView {
             c.addPath(poly([595,193,613,197,612,258,601,258,601,220,593,214]))
             c.clip()
             source.draw(in:CGRect(x:-1200,y:-200,width:2048,height:1152))
+            c.setFillColor(color(0x191522,0.23).cgColor);c.fill(CGRect(x:0,y:0,width:820,height:720))
         }
         let shell=add(truck,truck.bounds,body)
         let aerial=CAShapeLayer()

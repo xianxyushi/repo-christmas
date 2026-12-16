@@ -90,7 +90,7 @@ final class MissionMenu:UIView {
                 c.clip(using:.evenOdd)
                 let swatch=gold ? CGRect(x:694,y:125,width:138,height:19) : CGRect(x:435,y:250,width:135,height:20)
                 if let texture=source.cgImage?.cropping(to:swatch){
-                    UIImage(cgImage:texture).drawAsPattern(in:CGRect(x:0,y:0,width:1024,height:180))
+                    UIImage(cgImage:texture).draw(in:CGRect(x:0,y:0,width:224,height:160))
                 }
                 let levels:[CGFloat]=gold ? [0.45,0.12,0.0,0.3] : [0.29,0.02,0.04,0.32]
                 let colors=levels.map{UIColor.black.withAlphaComponent($0).cgColor}
@@ -166,7 +166,7 @@ final class MissionMenu:UIView {
         subtitle.isHidden=pause && !settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : (pause ? "МЕНЮ" : "Я.Е.Ь.О.")
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.4"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.5"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in
