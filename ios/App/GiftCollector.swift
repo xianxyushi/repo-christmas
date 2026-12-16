@@ -30,6 +30,7 @@ enum GiftStage: String, Codable { case hidden, carried, delivered }
 struct GiftPose {
     let position: SIMD3<Float>
     let time: TimeInterval
+    var movement:Float? = nil
 }
 struct CartPose {
     let center: SIMD3<Float>
@@ -94,14 +95,15 @@ final class GiftCollector {
         if let data = try? JSONEncoder().encode(stages) { UserDefaults.standard.set(data,forKey:key) }
     }
     func observe(_ id: UUID, pose: GiftPose?, home: SIMD3<Float>?, threshold: Float, cart: CartPose?) {
-        guard let pose = pose else { pickups[id] = nil; deposits[id] = nil; return }
-        if pose.time - (lastSeen[id] ?? pose.time) > 0.5 { pickups[id] = nil; deposits[id] = nil }
+        guard let pose = pose else { deposits[id] = nil; return }
+        if let seen=lastSeen[id],pose.time<=seen {return}
+        if pose.time - (lastSeen[id] ?? pose.time) > 0.45 { pickups[id] = nil; deposits[id] = nil }
         lastSeen[id] = pose.time
         if stage(id) == .hidden {
-            guard let home = home, simd_distance(home,pose.position) > threshold else { pickups[id] = nil; return }
+            guard let home = home, (pose.movement ?? simd_distance(home,pose.position)) > threshold else { pickups[id] = nil; return }
             let start = pickups[id] ?? pose.time
             pickups[id] = start
-            guard pose.time - start >= 0.35 else { return }
+            guard pose.time - start >= 0.16 else { return }
             set(.carried,id)
         }
         guard stage(id) == .carried, let cart = cart else { deposits[id] = nil; return }
@@ -120,22 +122,39 @@ final class FigureFinder {
     private let queue = DispatchQueue(label:"hunt.figures",qos:.userInitiated)
     private let context = CIContext()
     private var exemplars: [(String,Float,VNFeaturePrintObservation)] = []
-    private var last: [String:CGRect] = [:]
-    private var occupied = false
-    private var generation = 0
-    private var nextTime: TimeInterval = 0
-    private(set) var poses: [String:GiftPose] = [:]
-    private var enabled = false
-    func configure(_ photos:[HuntPhoto]) {
+    private final class Track {
+        let handler=VNSequenceRequestHandler()
+        let request:VNTrackObjectRequest
+        let width:Float
+        var verified:TimeInterval
+        var timestamp:TimeInterval
+        init(box:CGRect,width:Float,time:TimeInterval){
+            self.width=width; verified=time; timestamp=time
+            request=VNTrackObjectRequest(detectedObjectObservation:VNDetectedObjectObservation(boundingBox:box))
+            request.trackingLevel = .fast
+        }
+    }
+    private var tracks:[String:Track]=[:]
+    private var nextScan:TimeInterval=0
+    private var cursor=0
+    private var occupied=false
+    private var generation=0
+    private var nextTime:TimeInterval=0
+    private(set) var poses:[String:GiftPose]=[:]
+    private var enabled=false
+    func resetTracks(){
         generation += 1
-        poses.removeAll()
-        let figures = photos.filter { $0.kind == "figure" }
+        poses.removeAll(); nextTime=0
+        queue.async { self.tracks.removeAll();self.nextScan=0 }
+    }
+    func configure(_ photos:[HuntPhoto]) {
+        resetTracks()
+        let figures=photos.filter{$0.kind=="figure"}
         enabled = !figures.isEmpty
         queue.async {
-            self.last.removeAll()
-            self.exemplars = figures.compactMap { photo in
-                guard let image = UIImage(data: photo.jpeg)?.cgImage, let print = self.feature(image) else { return nil }
-                return (photo.owner,photo.width,print)
+            self.exemplars=figures.compactMap{photo in
+                guard let image=UIImage(data:photo.jpeg)?.cgImage,let fp=self.feature(image) else{return nil}
+                return (photo.owner,photo.width,fp)
             }
         }
     }
@@ -145,59 +164,107 @@ final class FigureFinder {
         try? VNImageRequestHandler(cgImage:image).perform([request])
         return request.results?.first as? VNFeaturePrintObservation
     }
-    func search(_ frame:ARFrame, seeds:[String:CGRect]) {
-        guard enabled, !occupied, frame.timestamp >= nextTime else { return }
-        occupied = true
-        nextTime = frame.timestamp + 0.15
-        let ticket = generation
-        let buffer = frame.capturedImage, camera = frame.camera.transform
-        let k = frame.camera.intrinsics, time = frame.timestamp
+    func search(_ frame:ARFrame,seeds:[String:CGRect],allowed:Set<String>){
+        guard enabled,!occupied,frame.timestamp>=nextTime else{return}
+        occupied=true
+        nextTime=frame.timestamp+0.055
+        let ticket=generation,buffer=frame.capturedImage,camera=frame.camera.transform
+        let k=frame.camera.intrinsics,time=frame.timestamp
         queue.async {
-            let hits = self.detect(buffer,seeds:seeds,camera:camera,k:k,time:time)
+            let hits=autoreleasepool {self.detect(buffer,seeds:seeds,allowed:allowed,camera:camera,k:k,time:time)}
             DispatchQueue.main.async {
-                if self.generation == ticket { self.poses = hits }
-                self.occupied = false
+                if self.generation==ticket {
+                    self.poses=self.poses.filter{allowed.contains($0.key) && time-$0.value.time<0.24}
+                    self.poses.merge(hits){_,new in new}
+                }
+                self.occupied=false
             }
         }
     }
-    private func detect(_ buffer:CVPixelBuffer,seeds:[String:CGRect],camera:simd_float4x4,k:simd_float3x3,time:TimeInterval) -> [String:GiftPose] {
-        let full = CIImage(cvPixelBuffer:buffer)
-        let extent = full.extent
-        let reduced = full.transformed(by:CGAffineTransform(scaleX:480/extent.width,y:480/extent.width))
-        guard let image = context.createCGImage(reduced,from:reduced.extent) else { return [:] }
-        let saliency = VNGenerateObjectnessBasedSaliencyImageRequest()
-        try? VNImageRequestHandler(cgImage:image).perform([saliency])
-        let boxes = saliency.results?.first?.salientObjects?.map(\.boundingBox) ?? []
-        var candidates = boxes.prefix(4).map { b in
-            CGRect(x:b.minX*extent.width,y:(1-b.maxY)*extent.height,width:b.width*extent.width,height:b.height*extent.height)
+
+    private func detect(_ buffer:CVPixelBuffer,seeds:[String:CGRect],allowed:Set<String>,camera:simd_float4x4,k:simd_float3x3,time:TimeInterval)->[String:GiftPose] {
+        let full=CIImage(cvPixelBuffer:buffer), extent=full.extent
+        let w=extent.width,h=extent.height
+        func normalized(_ r:CGRect)->CGRect {
+            CGRect(x:r.minX/w,y:1-r.maxY/h,width:r.width/w,height:r.height/h)
         }
-        candidates += Array(last.values) + Array(seeds.values)
-        var hits:[String:GiftPose] = [:], scores:[String:Float] = [:]
-        for rect in candidates {
-            let span = max(rect.width,rect.height)
-            guard span >= 12 else { continue }
-            let square = CGRect(x:rect.midX-span/2,y:rect.midY-span/2,width:span,height:span)
-            guard extent.contains(square) else { continue }
-            let scale = CGFloat(image.width)/extent.width
-            guard let crop = image.cropping(to:square.applying(CGAffineTransform(scaleX:scale,y:scale))), let fp = feature(crop) else { continue }
-            var matches:[String:(Float,Float)] = [:]
-            for (id,width,ref) in exemplars {
-                var d:Float = 0
-                guard (try? fp.computeDistance(&d,to:ref)) != nil, d < (matches[id]?.0 ?? .infinity) else { continue }
-                matches[id] = (d,width)
+        func pixels(_ r:CGRect)->CGRect {
+            CGRect(x:r.minX*w,y:(1-r.maxY)*h,width:r.width*w,height:r.height*h)
+        }
+        func match(_ r:CGRect,owner:String?)->(String,Float,Float)? {
+            guard extent.contains(r),r.width>=18 else{return nil}
+            let roi=CGRect(x:r.minX,y:h-r.maxY,width:r.width,height:r.height)
+            let scale=min(1,256/r.width)
+            let image=full.cropped(to:roi).transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+            guard let cg=context.createCGImage(image,from:image.extent),let fp=feature(cg) else{return nil}
+            var best:[String:(Float,Float)]=[:]
+            for (id,width,ref) in exemplars where allowed.contains(id) {
+                var d:Float=0
+                guard (try? fp.computeDistance(&d,to:ref)) != nil,d<(best[id]?.0 ?? .infinity) else{continue}
+                best[id]=(d,width)
             }
-            let ranked = matches.sorted { $0.value.0 < $1.value.0 }
-            guard let best = ranked.first, best.value.0 < 11,
-                  ranked.count == 1 || ranked[1].value.0 - best.value.0 > 1,
-                  best.value.0 < (scores[best.key] ?? .infinity) else { continue }
-            let depth = k.columns.0.x*best.value.1/Float(span)
-            guard depth > 0.05, depth < 4 else { continue }
-            let point = camera * SIMD4((Float(rect.midX)-k.columns.2.x)*depth/k.columns.0.x,
-                -(Float(rect.midY)-k.columns.2.y)*depth/k.columns.1.y,-depth,1)
-            scores[best.key] = best.value.0
-            hits[best.key] = GiftPose(position:SIMD3(point.x,point.y,point.z),time:time)
-            last[best.key] = square
+            let ranked=best.sorted{$0.value.0<$1.value.0}
+            guard let first=ranked.first,owner==nil || first.key==owner,
+                  first.value.0 < (owner==nil ? 11 : 14),
+                  ranked.count==1 || ranked[1].value.0-first.value.0>(owner==nil ? 1 : 0.2) else{return nil}
+            return (first.key,first.value.1,first.value.0)
         }
-        return hits
+        var result:[String:GiftPose]=[:]
+        func record(_ id:String,_ box:CGRect,_ width:Float) {
+            let z=k.columns.0.x*width/Float(box.width)
+            guard z>0.05,z<4 else{return}
+            let point=camera*SIMD4((Float(box.midX)-k.columns.2.x)*z/k.columns.0.x,
+                -(Float(box.midY)-k.columns.2.y)*z/k.columns.1.y,-z,1)
+            var pose=GiftPose(position:SIMD3(point.x,point.y,point.z),time:time)
+            if let seed=seeds[id] {
+                // Compare with the reprojected anchor, so a phone pan alone is not a pickup.
+                let shift=Float(hypot(box.midX-seed.midX,box.midY-seed.midY))
+                let lateral=shift*width/Float(max(1,seed.width))
+                let approach=max(0,k.columns.0.x*width/Float(seed.width)-z-0.045)
+                pose.movement=max(lateral,approach)
+            }
+            result[id]=pose
+        }
+        for id in Array(tracks.keys) {
+            guard let track=tracks[id],allowed.contains(id),time-track.timestamp<0.55 else{tracks[id]=nil;continue}
+            do { try track.handler.perform([track.request],on:buffer) }
+            catch {tracks[id]=nil;continue}
+            guard let hit=track.request.results?.first as? VNDetectedObjectObservation,hit.confidence>=0.48 else {tracks[id]=nil;continue}
+            let rect=pixels(hit.boundingBox)
+            guard rect.width>=15,extent.contains(rect) else{tracks[id]=nil;continue}
+            if time-track.verified>0.46 {
+                if match(rect,owner:id) != nil {track.verified=time}
+                else if time-track.verified>0.80 {tracks[id]=nil;continue}
+            }
+            track.request.inputObservation=hit
+            track.timestamp=time
+            record(id,rect,track.width)
+        }
+        guard time>=nextScan,tracks.count<3 else{return result}
+        nextScan=time+(tracks.isEmpty ? 0.16 : 0.38)
+        let nearby=seeds.filter{allowed.contains($0.key) && tracks[$0.key]==nil && extent.contains($0.value) && $0.value.width>=18}.sorted{$0.key<$1.key}
+        if !nearby.isEmpty {
+            let (id,box)=nearby[cursor%nearby.count];cursor+=1
+            if match(box,owner:id) != nil {
+                let width=exemplars.first(where:{$0.0==id})?.1 ?? 0.08
+                tracks[id]=Track(box:normalized(box),width:width,time:time)
+                record(id,box,width)
+                return result
+            }
+        }
+        guard exemplars.contains(where:{allowed.contains($0.0) && tracks[$0.0]==nil}) else{return result}
+        let reduced=full.transformed(by:CGAffineTransform(scaleX:480/w,y:480/w))
+        guard let image=context.createCGImage(reduced,from:reduced.extent) else{return result}
+        let saliency=VNGenerateObjectnessBasedSaliencyImageRequest()
+        try? VNImageRequestHandler(cgImage:image).perform([saliency])
+        for observation in (saliency.results?.first?.salientObjects ?? []).prefix(3) {
+            let box=pixels(observation.boundingBox),span=max(box.width,box.height)
+            let square=CGRect(x:box.midX-span/2,y:box.midY-span/2,width:span,height:span)
+            guard let (id,width,_)=match(square,owner:nil),tracks[id]==nil else{continue}
+            tracks[id]=Track(box:normalized(square),width:width,time:time)
+            record(id,square,width)
+            break
+        }
+        return result
     }
 }

@@ -160,12 +160,13 @@ final class HuntController: UIViewController, ARSessionDelegate {
         menu.show(true)
     }
     private let toolsDock = UIStackView()
-    private let settingsButton = UIButton(type:.custom)
     private var baseMap: Data?
     private var baseAnchors = Set<UUID>()
     private var usingBackup = false
     private var liveFrames = UIBezierPath()
     private let camera = ARSCNView()
+    private let film=CAShapeLayer()
+    private var highlights=UIBezierPath()
     private let outline = CAShapeLayer()
     private let preview = CAShapeLayer()
     private let crosshair = UILabel()
@@ -174,7 +175,10 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private let panel = UIStackView()
     private let cacheControls = UIStackView()
     private let roomControls = UIStackView()
-    private let section = ConsoleTabs(items: ["Тайники", "Комнаты", "Сбор"])
+    private let modeButton=UIButton(type:.custom), adjustButton=UIButton(type:.custom)
+    private let adjustments=UIStackView()
+    private var tool=0
+    private let toolNames=["Тайники","Комнаты","Сбор"]
     private let setting = ConsoleTabs(items: ["Дал.", "Вбок", "Вверх", "Шир.", "Выс.", "Глуб."])
     private let slider = UISlider()
     private let sliderLabel = UILabel()
@@ -184,7 +188,6 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private let assign = UIButton(type: .system)
     private let floorButton = UIButton(type: .system)
     private let corner = UIButton(type: .system)
-    private let doorway=UIButton(type:.system)
     private let smaller=UIButton(type:.custom), larger=UIButton(type:.custom)
     private let roomList = UIButton(type: .system)
     private var selectedRoomID: UUID?
@@ -215,7 +218,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     private var clock: CADisplayLink?
 
     private var editorVisible: Bool { !panel.isHidden }
-    private var editingRooms: Bool { editorVisible && section.selectedSegmentIndex == 1 }
+    private var editingRooms: Bool { editorVisible && tool == 1 }
     private var selectedIndex: Int? { caches.firstIndex { $0.id == selectedID } }
     private var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -241,6 +244,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
         view.addSubview(camera)
         if lens.available { lens.frame = camera.bounds; lens.autoresizingMask = [.flexibleWidth,.flexibleHeight]; camera.addSubview(lens) }
 
+        film.fillColor=UIColor(red:1,green:0.83,blue:0.015,alpha:0.24).cgColor
+        camera.layer.addSublayer(film)
         for (layer, color) in [(outline, UIColor.systemYellow), (preview, UIColor.cyan)] {
             layer.fillColor = UIColor.clear.cgColor
             layer.strokeColor = color.cgColor
@@ -271,19 +276,24 @@ final class HuntController: UIViewController, ARSessionDelegate {
             let mode=ProcessInfo.processInfo.arguments[n+1]
             if mode=="menu" {
                 let checks=reviewRoomChecks()
+                let pickup=reviewPickup()
                 let cameraChecks=ScannerLens.stalled(since:1,now:1.36) && !ScannerLens.stalled(since:1,now:1.03)
                 let reportCamera=cameraChecks ? "pass" : "fail"
-                let report = "Camera timeout: \(reportCamera), Rooms: \(checks), GPU: \(lens.device != nil), Metal: \(lens.available), background: \(menu.hasScenery)"
+                let report = "Pickup: \(pickup), Camera timeout: \(reportCamera), Rooms: \(checks), GPU: \(lens.device != nil), Metal: \(lens.available), background: \(menu.hasScenery)"
                 try? report.write(to:documents.appendingPathComponent("render.txt"),atomically:true,encoding:.utf8)
             }
             lens.isHidden=true;previewRoom();state.text="Гостиная";hint.text=nil;crosshair.isHidden=true
             menu.isHidden = mode != "menu" && mode != "graphics"
             if mode=="graphics" {menu.show(false,settings:true)}
-            editor.isHidden = !["room","numbers","cache"].contains(mode)
-            doorway.isHidden=true
+            editor.isHidden = !["room","numbers","cache","fine"].contains(mode)
             if !editor.isHidden {
-                panel.isHidden=false;section.selectedSegmentIndex=mode=="room" ? 1 : (mode=="cache" ? 0 : 2);editor.configuration?.title="Игрок";changeSection()
+                panel.isHidden=false;tool=mode=="room" ? 1 : (mode=="numbers" ? 2 : 0);editor.configuration?.title="Игрок";changeSection()
             }
+            if mode=="fine" {toggleFine()}
+            if mode=="player" {DispatchQueue.main.asyncAfter(deadline:.now()+0.4){
+                let rect=CGRect(x:self.camera.bounds.midX-30,y:self.camera.bounds.midY-40,width:60,height:80)
+                self.outline.path=self.targetCorners(rect).cgPath;self.film.path=self.highlights.cgPath
+            }}
             if mode=="numbers" { DispatchQueue.main.asyncAfter(deadline:.now()+0.5){
                 self.numbers("Размеры коробки",message:"",fields:[("Ширина",35),("Высота",22),("Глубина",25)]){_ in}
             }}
@@ -319,18 +329,17 @@ final class HuntController: UIViewController, ARSessionDelegate {
         gear.addTarget(self,action:#selector(pauseHunt),for:.touchUpInside)
         button(editor, "Редактор", #selector(toggleEditor))
         button(place, "Поставить", #selector(placeCache))
-        button(choose, "Список тайников", #selector(chooseCache))
+        button(choose, "Список ▾", #selector(chooseCache))
         button(assign, "Комната", #selector(assignRoom))
-        button(floorButton, "Задать пол", #selector(setFloor))
+        button(floorButton, "Пол", #selector(setFloor))
         button(corner, "+ Угол", #selector(addCorner))
         button(roomList, "Комнаты", #selector(chooseRoom))
         button(finishRoom, "Замкнуть", #selector(addRoom))
-        button(undo, "Убрать угол", #selector(removeCorner))
+        button(undo, "Назад", #selector(removeCorner))
         button(save, "Сохранить", #selector(saveLevel))
         
 
-        section.selectedSegmentIndex = 0
-        section.addTarget(self, action: #selector(changeSection), for: .valueChanged)
+        tool = 0
         setting.selectedSegmentIndex = 0
         setting.addTarget(self, action: #selector(updateSlider), for: .valueChanged)
         slider.addTarget(self, action: #selector(changeAdjustment), for: .valueChanged)
@@ -348,24 +357,32 @@ final class HuntController: UIViewController, ARSessionDelegate {
         sliderLabel.textColor=amber
         sliderLabel.font=huntFont(18,.bold)
         setting.heightAnchor.constraint(equalToConstant:44).isActive=true
-        let primary=stack([sliderLabel,place]);primary.distribution = .fillEqually
-        configure(cacheControls, with: [stack([choose,assign]), setting, fine, primary])
+        button(adjustButton,"Размеры",#selector(toggleFine))
+        button(modeButton,"Тайники ▴",#selector(toolList))
+        let fineLine=stack([sliderLabel,fine]);fineLine.distribution = .fill
+        sliderLabel.widthAnchor.constraint(equalToConstant:127).isActive=true
+        configure(adjustments,with:[setting,fineLine])
+        adjustments.isHidden=true
+        let cacheRow=stack([choose,assign,adjustButton,place]);cacheRow.distribution = .fillEqually
+        configure(cacheControls,with:[adjustments,cacheRow])
+        let roomRow=stack([roomList,floorButton,undo,finishRoom,corner]);roomRow.distribution = .fillEqually
+        configure(roomControls,with:[roomRow])
         camera.addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(pickInView(_:))))
         slider.widthAnchor.constraint(greaterThanOrEqualToConstant:120).isActive=true
         slider.minimumTrackTintColor=amber
-        button(doorway,"Проём",#selector(editPassage))
-        configure(roomControls, with: [roomList,doorway,stack([floorButton,corner]),stack([undo,finishRoom])])
         button(giftMenu, "Подарки и цены", #selector(giftOptions))
         button(cartMenu, "Тележка", #selector(cartOptions))
-        configure(huntControls, with: [giftMenu,cartMenu])
+        let huntRow=stack([giftMenu,cartMenu]);huntRow.distribution = .fillEqually
+        configure(huntControls, with: [huntRow])
         configure(panel, with: [cacheControls,roomControls,huntControls])
-        panel.isLayoutMarginsRelativeArrangement=true
-        panel.directionalLayoutMargins = .init(top:8,leading:10,bottom:8,trailing:10)
-        panel.backgroundColor = UIColor.black.withAlphaComponent(0.35)
         panel.isHidden=true
-        button(settingsButton,"Уровень",#selector(levelOptions))
-        section.inventoryIcons(["RangeTool","RoomTool","GrabTool"])
-        configure(toolsDock,with:[section,stack([save,settingsButton])])
+        toolsDock.axis = .horizontal;toolsDock.spacing=4;toolsDock.distribution = .fillEqually
+        toolsDock.addArrangedSubview(modeButton);toolsDock.addArrangedSubview(save)
+        for key in [modeButton,save,choose,assign,adjustButton,place,roomList,floorButton,undo,finishRoom,corner,giftMenu,cartMenu] {
+            key.heightAnchor.constraint(equalToConstant:46).isActive=true
+            key.titleLabel?.adjustsFontSizeToFitWidth=true
+            key.titleLabel?.minimumScaleFactor=0.68
+        }
         for item in [crosshair as UIView,labels,editor,panel,toolsDock,gear] {
             item.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(item)
         }
@@ -378,10 +395,9 @@ final class HuntController: UIViewController, ARSessionDelegate {
             gear.widthAnchor.constraint(equalToConstant:46),gear.heightAnchor.constraint(equalToConstant:46),
             editor.trailingAnchor.constraint(equalTo:gear.leadingAnchor,constant:-4),editor.topAnchor.constraint(equalTo:labels.topAnchor),
             toolsDock.leadingAnchor.constraint(equalTo:labels.leadingAnchor),toolsDock.bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant:-10),
-            toolsDock.widthAnchor.constraint(equalTo:safe.widthAnchor,multiplier:0.33),
-            section.heightAnchor.constraint(equalToConstant:66),
+            toolsDock.widthAnchor.constraint(equalTo:safe.widthAnchor,multiplier:0.29),
             panel.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant:-10),panel.bottomAnchor.constraint(equalTo:toolsDock.bottomAnchor),
-            panel.widthAnchor.constraint(equalTo:safe.widthAnchor,multiplier:0.43)
+            panel.leadingAnchor.constraint(equalTo:toolsDock.trailingAnchor,constant:8)
         ])
         changeSection()
     }
@@ -430,8 +446,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
         }
         let config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity
-        config.planeDetection = [.horizontal,.vertical]
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth){config.frameSemantics.insert(.sceneDepth)}
+        config.planeDetection = [.horizontal]
         do {
             if FileManager.default.fileExists(atPath: levelFile.path) {
                 let (level,map) = try openLevel()
@@ -498,26 +513,45 @@ final class HuntController: UIViewController, ARSessionDelegate {
         if alignment != nil { alignment=nil;alignButton.isHidden=true;failed=false;dirty=false;loadSession();editor.configuration?.title="Редактор";return }
         if capture != nil { endCapture(); return }
         collector.clearTransient()
+        figureFinder.resetTracks()
         panel.isHidden.toggle()
         editor.configuration?.title = editorVisible ? "Игрок" : "Редактор"
         changeSection()
     }
 
+    @objc private func toolList(){
+        let list=sheet("Редактор",source:modeButton)
+        for (index,title) in toolNames.enumerated(){
+            list.addAction(ConsoleAction(title:(index==tool ? "▸ " : "")+title,style:.default){_ in
+                self.tool=index;self.changeSection()
+            })
+        }
+        list.addAction(ConsoleAction(title:"Уровень и восстановление",style:.default){_ in self.levelOptions()})
+        present(list,animated:false)
+    }
+    @objc private func toggleFine(){
+        adjustments.isHidden.toggle()
+        adjustButton.configuration?.title=adjustments.isHidden ? "Настроить ▴" : "Свернуть ▾"
+        updateSlider()
+    }
     @objc private func changeSection() {
+        adjustments.isHidden=true
+        adjustButton.configuration?.title="Настроить ▴"
+        modeButton.configuration?.title=toolNames[tool]+" ▴"
         toolsDock.isHidden = !editorVisible
         lastUIUpdate=0
-        let roomSection = section.selectedSegmentIndex == 1
-        cacheControls.isHidden = section.selectedSegmentIndex != 0
-        huntControls.isHidden = section.selectedSegmentIndex != 2
+        let roomSection = tool == 1
+        cacheControls.isHidden = tool != 0
+        huntControls.isHidden = tool != 2
         roomControls.isHidden = !roomSection
         if editingRooms {
-            hint.text = !drawingRoom ? "Наведите прицел на середину двери и нажмите «Проём»." : floorHeight == nil
-                ? "Наведите крест на видимый пол и нажмите «Задать пол»."
+            hint.text = !drawingRoom ? "Контур готов. Сохраните уровень." : floorHeight == nil
+                ? "Наведите крест на видимый пол и нажмите «Пол»."
                 : "Отметьте точки вдоль границы комнаты по порядку, затем нажмите «Замкнуть»."
-        } else if editorVisible && section.selectedSegmentIndex == 2 {
+        } else if editorVisible && tool == 2 {
             hint.text = "Выберите подарок или настройте коробку-тележку."
         } else if editorVisible {
-            hint.text = "Коснитесь рамки для выбора. Кнопки − и + меняют значение на 1 см."
+            hint.text = "Наведитесь и поставьте тайник. Для выбора коснитесь рамки."
         } else {
             hint.text = rooms.isEmpty ? "Настройте комнаты и тайники в редакторе." : nil
         }
@@ -553,7 +587,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     @objc private func pickInView(_ tap:UITapGestureRecognizer) {
-        guard editorVisible,section.selectedSegmentIndex==0,!restoring,!busy,
+        guard editorVisible,tool==0,!restoring,!busy,
               menu.isHidden,let frame=trackedFrame() else{return}
         let p=tap.location(in:camera)
         var nearest:CGFloat = .greatestFiniteMagnitude
@@ -718,6 +752,11 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     @objc private func addCorner() {
+        if editingRooms && !drawingRoom && !busy && !restoring {
+            selectedRoomID=nil;drawingRoom=true
+            hint.text=floorHeight == nil ? "Наведите на пол и нажмите «Пол»." : "Новая комната. Отметьте углы по порядку."
+            return
+        }
         guard editingRooms, !restoring, !busy, trackedFrame() != nil, let floorHeight = floorHeight else { return }
         guard let query = floorRay(), query.direction.y < -0.05, query.origin.y > floorHeight else {
             hint.text = "Наклоните камеру вниз, к точке на уровне пола."
@@ -772,56 +811,8 @@ final class HuntController: UIViewController, ARSessionDelegate {
             }
         }
         draft.removeAll()
-        hint.text = "\(name) · контур замкнут. Наведите прицел на середину двери и нажмите «Проём»."
+        hint.text = "\(name) · контур замкнут. Сохраните уровень."
         markChanged()
-    }
-
-    @objc private func editPassage() {
-        guard editingRooms,!drawingRoom,!busy,!restoring,let frame=trackedFrame(),
-              let room=selectedRoom,let y=room.floorY else{return}
-        let t=frame.camera.transform,eye=t.columns.3,axis=t.columns.2
-        let origin=SIMD2(eye.x,eye.z), ray=SIMD2(-axis.x,-axis.z)
-        guard room.contains(FloorPoint(SIMD3(eye.x,eye.y,eye.z))),
-              let (center,_)=room.wallHit(origin,ray) else{
-            hint.text="Войдите в выбранную комнату и направьте камеру на дверь."
-            return
-        }
-        var entries=room.passages ?? []
-        let match=entries.firstIndex { simd_distance($0.xz,center) <= max(0.25,$0.width/2) }
-        let old=match.map { entries[$0] }
-        let menu=sheet("Дверной проём",source:doorway)
-        menu.message="Размеры в сантиметрах. Отделка исчезнет внутри прохода со стороны этой комнаты."
-        func commit(_ values:[Passage]){
-            guard let i=self.rooms.firstIndex(where:{$0.id==room.id}) else{return}
-            self.rooms[i].passages=values
-            self.markChanged()
-            self.hint.text="Проёмов в комнате · \(values.count). Сохраните уровень."
-        }
-        if entries.count<12 || match != nil {
-            menu.addAction(ConsoleAction(title:match == nil ? "Добавить здесь" : "Изменить размеры",style:.default){_ in
-                let pad=ConsoleDialog(title:"Проём",message:"Ширина и высота прохода в сантиметрах")
-                pad.fields=[("Ширина",Int(((old?.width ?? 0.9)*100).rounded())),("Высота",Int(((old?.height ?? 2.1)*100).rounded()))]
-                pad.limit=400
-                pad.onValues={v in
-                    let point=old?.center ?? FloorPoint(SIMD3(center.x,y,center.y))
-                    let value=Passage(center:point,width:Float(v[0])/100,height:Float(v[1])/100)
-                    if let match {entries[match]=value} else {entries.append(value)}
-                    commit(entries)
-                }
-                self.present(pad,animated:false)
-            })
-        }
-        if let match {
-            menu.addAction(ConsoleAction(title:"Убрать этот проём",style:.destructive){_ in
-                entries.remove(at:match);commit(entries)
-            })
-        }
-        if !entries.isEmpty {
-            menu.addAction(ConsoleAction(title:"Отменить последний проём",style:.destructive){_ in
-                entries.removeLast();commit(entries)
-            })
-        }
-        present(menu,animated:false)
     }
 
     @objc private func chooseRoom() {
@@ -831,7 +822,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
                 self.draft.removeAll()
                 self.selectedRoomID = room?.id
                 self.drawingRoom = room == nil
-                self.hint.text = room == nil ? "Отметьте углы по порядку и нажмите «Замкнуть»." : "Для прохода наведитесь на середину двери и нажмите «Проём»."
+                self.hint.text = room == nil ? "Отметьте углы по порядку и нажмите «Замкнуть»." : "Комната выбрана. Изменить границу можно в списке комнат."
             }
             guard !self.draft.isEmpty else { apply(); return }
             let alert = ConsoleDialog(title: "Отбросить незавершённый контур?", message: nil, preferredStyle: .alert)
@@ -986,18 +977,11 @@ final class HuntController: UIViewController, ARSessionDelegate {
            let orientation=view.window?.windowScene?.interfaceOrientation,orientation.isLandscape {
             lens.strength = style[0]*0.002
             lens.effects = SIMD3(style[1],style[2],style[3])/100
-            lens.floorLevel=nil
-            lens.openings=[]
-            if !editorVisible,!restoring,!failed,let activeRoom,let level=rooms.first(where:{$0.id==activeRoom}),
-               let f=trackedFrame(), room(at:f.camera.transform.columns.3)==activeRoom {
-                lens.floorLevel=level.floorY
-                lens.openings=(level.passages ?? []).map{SIMD4($0.center.x,$0.center.z,$0.width/2,$0.height)}
-                lens.corners=level.polygon.map {SIMD2($0.x,$0.z)}
-            }
             lens.render(frame,orientation:orientation)
         } else {lens.stop()}
         toolsDock.isHidden = !editorVisible
         for badge in badges.values { badge.isHidden = true }
+        film.path=nil;highlights=UIBezierPath()
         outline.path = nil
         preview.path = nil
         let frame = trackedFrame()
@@ -1017,22 +1001,16 @@ final class HuntController: UIViewController, ARSessionDelegate {
         let uiNow=CACurrentMediaTime()
         if editorVisible && (uiNow-lastUIUpdate>0.10 || !ready) {
             lastUIUpdate=uiNow
-            doorway.isHidden = drawingRoom || selectedRoom == nil
-            doorway.isEnabled = ready
-            doorway.configuration?.title = "Проём  ·  \(selectedRoom?.passages?.count ?? 0)"
-            corner.isHidden = !drawingRoom
-            floorButton.isHidden = !drawingRoom || (floorHeight != nil && !draft.isEmpty)
-            undo.isHidden = draft.isEmpty
-            finishRoom.isHidden = draft.count < 3
             choose.isEnabled = ready
             place.isEnabled = ready
             assign.isEnabled = ready && selectedIndex != nil && !rooms.isEmpty
-            floorButton.isEnabled = ready && draft.isEmpty
+            floorButton.isEnabled = ready && drawingRoom && draft.isEmpty
             roomList.isEnabled = ready
-            roomList.configuration?.title = (selectedRoom?.name ?? "Новая комната") + " ▾"
+            roomList.configuration?.title = (selectedRoom?.name ?? "Новая") + " ▾"
             corner.isEnabled = ready && drawingRoom && floorHeight != nil
             finishRoom.isEnabled = ready && draft.count >= 3
             undo.isEnabled = ready && !draft.isEmpty
+            if editingRooms && !drawingRoom {corner.isEnabled=ready;corner.configuration?.title="+ Новая"} else {corner.configuration?.title="+ Угол"}
             save.isEnabled = ready && ((baseMap != nil && Set(caches.map(\.anchorID)) == baseAnchors) || frame.map(mappingReady) == true)
             slider.isEnabled = ready && (placing || !adjustment.changesPosition)
             smaller.isEnabled = slider.isEnabled && slider.value > slider.minimumValue
@@ -1040,7 +1018,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
             let cache = selectedIndex.map { caches[$0] }
             let assigned = rooms.first { $0.id == cache?.roomID }?.name ?? "Без комнаты"
             assign.configuration?.title = cache == nil ? "Комната" : assigned
-            choose.configuration?.title = cache?.name ?? "Список тайников"
+            choose.configuration?.title = (cache?.name ?? "Список") + " ▾"
             place.configuration?.title = placing ? "Поставить" : "Переместить"
         }
 
@@ -1074,39 +1052,33 @@ final class HuntController: UIViewController, ARSessionDelegate {
         if busy {
             state.text = "Сохраняю уровень…"
         } else if editorVisible {
-            state.text = "Тайники \(caches.count) · Комнаты \(rooms.count)"
+            if editingRooms {
+                state.text=drawingRoom ? "ГРАНИЦА  /  \(draft.count) УГЛ." : (selectedRoom?.name ?? "Комнаты")
+            } else if tool==0 {
+                state.text="\(selectedIndex.map{caches[$0].name} ?? "Новый тайник")   ·   \(Int(round(boxSize.x*100))) × \(Int(round(boxSize.y*100))) × \(Int(round(boxSize.z*100))) см"
+            } else {state.text="СБОР  /  \(caches.count)"} 
         } else {
             state.text = roomName ?? (rooms.isEmpty ? "Уровень ещё пуст" : "Вне отмеченной комнаты")
         }
 
         let path = UIBezierPath()
         liveFrames = UIBezierPath()
-        if presentedViewController == nil && (!editorVisible || section.selectedSegmentIndex == 2) { updateCollection(frame); path.append(liveFrames) }
+        if presentedViewController == nil && (!editorVisible || tool == 2) { updateCollection(frame); path.append(liveFrames) }
         for item in caches where editorVisible || (current != nil && item.roomID == current && collector.stage(item.id) == .hidden) {
-            if editorVisible && placing && item.id == selectedID && section.selectedSegmentIndex==0 { continue }
+            if editorVisible && placing && item.id == selectedID && tool==0 { continue }
             guard let anchor = frame.anchors.first(where: { $0.identifier == item.anchorID }),
                   let rect = rectangle(anchor.transform, dimensions: item.size, frame: frame) else { continue }
-            if editorVisible && item.id==selectedID && section.selectedSegmentIndex==0 {preview.path=UIBezierPath(rect:rect).cgPath} else {path.append(targetCorners(rect))}
+            if editorVisible && item.id==selectedID && tool==0 {preview.path=UIBezierPath(rect:rect).cgPath} else {path.append(targetCorners(rect))}
         }
+        film.path=highlights.cgPath
         outline.path = path.cgPath
         if editingRooms {
             let contour = drawingRoom ? draft : selectedRoom.flatMap { room in
                 (room.floorY ?? floorHeight).map { y in room.polygon.map { SIMD3($0.x, y, $0.z) } }
             } ?? []
             let shape=contourPath(contour,frame:frame) ?? UIBezierPath()
-            if !drawingRoom,let room=selectedRoom,let floor=room.floorY {
-                let t=frame.camera.transform.columns.3
-                let eye=SIMD2(t.x,t.z)
-                for door in room.passages ?? [] {
-                    guard let (_,axis)=room.wallHit(eye,door.xz-eye) else{continue}
-                    let side=axis*(door.width/2)
-                    let a=door.xz-side,b=door.xz+side
-                    let pts=[SIMD3(a.x,floor,a.y),SIMD3(b.x,floor,b.y),SIMD3(b.x,floor+door.height,b.y),SIMD3(a.x,floor+door.height,a.y)]
-                    if let wire=contourPath(pts,frame:frame){shape.append(wire)}
-                }
-            }
             preview.path=shape.cgPath
-        } else if editorVisible && section.selectedSegmentIndex == 0 && placing,
+        } else if editorVisible && tool == 0 && placing,
                   let rect = rectangle(placementTransform(frame), dimensions: boxSize, frame: frame) {
             preview.path = UIBezierPath(rect: rect).cgPath
         }
@@ -1148,6 +1120,7 @@ final class HuntController: UIViewController, ARSessionDelegate {
     }
 
     private func targetCorners(_ rect:CGRect)->UIBezierPath {
+        if !editorVisible {highlights.append(UIBezierPath(rect:rect))}
         let path=UIBezierPath()
         let leg=min(23,min(rect.width,rect.height)*0.28)
         if leg<5 {return UIBezierPath(rect:rect)}
@@ -1400,13 +1373,17 @@ extension HuntController {
             guard let home = homes[item.anchorID], hunt.photos.contains(where:{ $0.kind == "figure" && $0.owner == item.id.uuidString }) else { continue }
             let p = inverse * SIMD4(home,1)
             guard p.z < -0.05 else { continue }
-            let span = CGFloat(max(item.size.x,item.size.y)*k.columns.0.x / -p.z)
+            let width=hunt.photos.first{$0.kind=="figure" && $0.owner==item.id.uuidString}?.width ?? max(item.size.x,item.size.y)
+            let span = CGFloat(width*k.columns.0.x / -p.z)
             let x = CGFloat(k.columns.2.x + p.x*k.columns.0.x / -p.z)
             let y = CGFloat(k.columns.2.y - p.y*k.columns.1.y / -p.z)
             seeds[item.id.uuidString] = CGRect(x:x-span/2,y:y-span/2,width:span,height:span)
         }
-        figureFinder.search(frame,seeds:seeds)
-        for (key,pose) in figureFinder.poses where poses[key] == nil && frame.timestamp-pose.time < 0.30 {
+        let allowed=Set(caches.filter { item in
+            collector.stage(item.id) == .carried || (collector.stage(item.id) == .hidden && (editorVisible || (activeRoom != nil && activeRoom==item.roomID)))
+        }.map{$0.id.uuidString})
+        figureFinder.search(frame,seeds:seeds,allowed:allowed)
+        for (key,pose) in figureFinder.poses where allowed.contains(key) && poses[key] == nil && frame.timestamp-pose.time < 0.34 {
             poses[key] = pose
         }
         var total = 0, delivered = 0
@@ -1416,7 +1393,7 @@ extension HuntController {
             let id = cache.id.uuidString
             let pose = poses[id]
             if !editorVisible {collector.observe(cache.id,pose:pose,home:homes[cache.anchorID],
-                              threshold:max(0.12,simd_length(cache.size)*0.6),cart:cart)}
+                              threshold:max(0.055,min(0.115,max(cache.size.x,cache.size.y)*0.48)),cart:cart)}
             if !editorVisible {
                 let observedRoom=pose.flatMap { p in rooms.first{$0.contains(FloorPoint(p.position))} }
                 collector.updateSpot(cache.id,pose,floor:observedRoom?.floorY ?? floorHeight,height:cache.size.y)
@@ -1433,7 +1410,8 @@ extension HuntController {
                     if let rect = rectangle(transform,dimensions:cache.size,frame:frame) { liveFrames.append(targetCorners(rect)) }
                     badge(id,text:"$\(value)",at:p + SIMD3(0,cache.size.y/2+0.025,0),projection:projection)
                 }
-            case .hidden: break
+            case .hidden:
+                if let p=pose,editorVisible {badge(id,text:"ВИЖУ",at:p.position+SIMD3(0,cache.size.y/2+0.025,0),projection:projection)}
             }
         }
         if let cart = cart {
@@ -1477,7 +1455,7 @@ extension HuntController {
         } catch {markChanged();hint.text=error.localizedDescription}
     }
     @objc private func levelOptions(){
-        let menu=sheet("Уровень",source:settingsButton)
+        let menu=sheet("Уровень",source:modeButton)
         if caches.count>=2,baseMap != nil {
             menu.addAction(ConsoleAction(title:"Совместить разметку по двум тайникам",style:.default){_ in self.chooseAlignmentPoints()})
         }
@@ -1499,6 +1477,22 @@ extension HuntController {
 
 #if targetEnvironment(simulator)
 extension HuntController {
+    private func reviewPickup()->Bool {
+        let c=GiftCollector(),id=UUID()
+        let home=SIMD3<Float>(0,1,-1)
+        func see(_ movement:Float,_ time:TimeInterval) {
+            let pose=GiftPose(position:home+SIMD3(0,0.12,0),time:time,movement:movement)
+            c.observe(id,pose:pose,home:home,threshold:0.06,cart:nil)
+        }
+        see(0,1);see(0,1.3)
+        guard c.stage(id) == .hidden else{return false}
+        see(0.10,1.4);see(0.10,1.4)
+        guard c.stage(id) == .hidden else{return false}
+        c.observe(id,pose:nil,home:home,threshold:0.06,cart:nil)
+        see(0.12,1.62)
+        return c.stage(id) == .carried
+    }
+
     private func reviewRoomChecks()->Bool {
         let json = #"{"id":"00000000-0000-0000-0000-000000000001","name":"A","floorY":0,"polygon":[{"x":0,"z":0},{"x":4,"z":0},{"x":4,"z":2},{"x":2,"z":2},{"x":2,"z":4},{"x":0,"z":4}]}"#
         do {
@@ -1558,7 +1552,7 @@ extension HuntController {
             return (c,SIMD3(t.x,t.y,t.z))
         }
         func list(_ first:(Cache,SIMD3<Float>)?){
-            let menu=sheet(first==nil ? "Первый знакомый тайник" : "Второй знакомый тайник",source:settingsButton)
+            let menu=sheet(first==nil ? "Первый знакомый тайник" : "Второй знакомый тайник",source:modeButton)
             menu.message="Выберите места, которые помните. Нужны две точки минимум в полуметре друг от друга."
             for item in supported {
                 if let f=first,simd_distance(SIMD2(f.1.x,f.1.z),SIMD2(item.1.x,item.1.z))<0.5 {continue}
@@ -1568,8 +1562,7 @@ extension HuntController {
                     self.alignment=AlignmentSession(names:[f.0.name,item.0.name],points:[f.1,item.1],anchors:map.anchors.filter{ids.contains($0.identifier)})
                     self.panel.isHidden=true;self.toolsDock.isHidden=true;self.editor.configuration?.title="Отмена"
                     self.restoring=false;self.failed=false;self.activeRoom=nil;self.candidateRoom=nil
-                    let cfg=ARWorldTrackingConfiguration();cfg.worldAlignment = .gravity;cfg.planeDetection=[.horizontal,.vertical]
-                    if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth){cfg.frameSemantics.insert(.sceneDepth)}
+                    let cfg=ARWorldTrackingConfiguration();cfg.worldAlignment = .gravity;cfg.planeDetection=[.horizontal]
                     cfg.detectionImages=self.referenceImages;cfg.maximumNumberOfTrackedImages=4
                     self.camera.session.run(cfg,options:[.resetTracking,.removeExistingAnchors])
                 })
@@ -1597,7 +1590,7 @@ extension HuntController {
         camera.session.setWorldOrigin(relativeTransform:mapping)
         for anchor in a.anchors {camera.session.add(anchor:anchor)}
         baseMap=nil;alignment=nil;alignButton.isHidden=true;floorHeight=nil
-        collector.clearTransient();cartVision.clear();panel.isHidden=false;section.selectedSegmentIndex=0
+        collector.clearTransient();cartVision.clear();panel.isHidden=false;tool=0
         editor.configuration?.title="Игрок";changeSection();markChanged()
         hint.text="Проверьте рамки. Если они совпали, сохраните уровень."
     }

@@ -12,11 +12,11 @@ func glow(_ v:UIView,_ tint:UIColor,_ radius:CGFloat = 6) {
 }
 
 enum Look:Int,CaseIterable {
-    case lens, room, light, noise
-    var title:String { ["ОБЪЕКТИВ","ОТДЕЛКА","СВЕТ","ПОМЕХИ"][rawValue] }
+    case lens, grade, light, noise
+    var title:String { ["ОБЪЕКТИВ","ЦВЕТ","СВЕТ","ПОМЕХИ"][rawValue] }
     var key:String { "look.v1.\(rawValue)" }
     var value:Float {
-        get { (UserDefaults.standard.object(forKey:key) as? NSNumber)?.floatValue ?? [65,70,65,35][rawValue] }
+        get { (UserDefaults.standard.object(forKey:key) as? NSNumber)?.floatValue ?? [65,48,65,35][rawValue] }
         nonmutating set { UserDefaults.standard.set(newValue,forKey:key) }
     }
 }
@@ -71,8 +71,9 @@ final class MissionMenu:UIView {
     private func cameraTitle()->String { nativeCamera ? "КАМЕРА · БЕЗ ЭФФЕКТОВ" : "КАМЕРА · АВТО" }
     private var paused=false
     private var graphics=false
-    private let scenery=UIImageView()
-    var hasScenery:Bool {scenery.image != nil}
+    private let scenery=ConvoyScene()
+    override var isHidden:Bool {didSet {scenery.isPlaying = !isHidden && !graphics}}
+    var hasScenery:Bool {scenery.scene != nil}
     private let fade=CAGradientLayer()
     private let title=UILabel(), subtitle=UILabel()
     private let nav=UIStackView(), controls=UIStackView()
@@ -81,10 +82,6 @@ final class MissionMenu:UIView {
     override init(frame:CGRect){
         super.init(frame:frame)
         backgroundColor = .clear
-        if let file=Bundle.main.url(forResource:"Convoy",withExtension:"webp"){
-            scenery.image=UIImage(contentsOfFile:file.path)
-        }
-        scenery.contentMode = .scaleToFill
         addSubview(scenery)
         fade.colors=[UIColor.black.cgColor,UIColor(white:0.008,alpha:1).cgColor,UIColor.black.withAlphaComponent(0.4).cgColor,UIColor.black.withAlphaComponent(0.04).cgColor]
         layer.addSublayer(fade)
@@ -119,10 +116,10 @@ final class MissionMenu:UIView {
     }
     func show(_ pause:Bool,settings:Bool=false){
         paused=pause;graphics=settings;isHidden=false
-        dim.isHidden = !settings;scenery.isHidden=settings;fade.isHidden=settings
+        dim.isHidden = !settings;scenery.isHidden=settings;scenery.isPlaying = !settings;fade.isHidden=settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : "Я.Е.Ь.О."
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.4.2"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.0"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in
@@ -148,13 +145,10 @@ final class MissionMenu:UIView {
     override func layoutSubviews(){
         super.layoutSubviews()
         let f=safeAreaLayoutGuide.layoutFrame,w=f.width,h=f.height,x=f.minX+w*0.062,y=f.minY
-        let imageWidth=max(bounds.width,bounds.height*16/9)
-        let ih=imageWidth*9/16
-        scenery.frame=CGRect(x:bounds.width-imageWidth,y:(bounds.height-ih)*0.45,width:imageWidth,height:ih)
+        scenery.frame=bounds
         CATransaction.begin();CATransaction.setDisableActions(true)
         fade.frame=bounds;fade.startPoint=CGPoint(x:0,y:0.5);fade.endPoint=CGPoint(x:1,y:0.5)
-        let cut=1-0.415*imageWidth/max(1,bounds.width)
-        fade.locations=[0,NSNumber(value:Double(max(0.12,cut))),0.7,1]
+        fade.locations=[0,0.12,0.43,0.65]
         CATransaction.commit()
         dim.frame=bounds
         let heading=min(46,h*0.125)
