@@ -95,7 +95,25 @@ final class MissionMenu:UIView {
             shape([464,73,468,62,475,58,539,58,548,62,549,72])
             shape([463,88,484,88,484,119,529,119,529,87,549,87,549,125,542,135,473,135,463,126])
             for (x,y) in [(176,123),(308,121),(430,119),(566,118)] {c.addRect(CGRect(x:x,y:y,width:17,height:17))}
-            c.clip();source.draw(in:CGRect(x:0,y:0,width:1024,height:576))
+            c.saveGState();c.clip()
+            let frame=CGRect(x:0,y:0,width:1024,height:576)
+            source.draw(in:frame)
+            c.restoreGState()
+            func patch(_ area:CGRect,_ dx:CGFloat,_ dy:CGFloat,_ sx:CGFloat,_ sy:CGFloat){
+                c.saveGState();c.clip(to:area);c.translateBy(x:dx,y:dy);c.scaleBy(x:sx,y:sy)
+                source.draw(in:frame);c.restoreGState()
+            }
+            // Mirror the R, including the split crown. Form Ь with a closed lower bowl.
+            c.clear(CGRect(x:80,y:61,width:91,height:82))
+            c.saveGState()
+            shape([169,81,164,66,102,64,94,66,90,79])
+            shape([169,141,165,96,87,94,89,100,105,109,90,140,110,140,135,111,146,111,149,141])
+            c.clip();c.translateBy(x:251,y:0);c.scaleBy(x:-1,y:1);source.draw(in:frame);c.restoreGState()
+            c.clear(CGRect(x:337,y:86,width:90,height:51))
+            patch(CGRect(x:341,y:89,width:20,height:46),0,224,1,-1)
+            patch(CGRect(x:342,y:122,width:81,height:13),0,225,1,-1)
+            patch(CGRect(x:359,y:102,width:63,height:11),0,13,1,1)
+            patch(CGRect(x:405,y:107,width:18,height:21),-124,0,1,1)
         }
         mark.contentMode = .scaleAspectFit;addSubview(mark);glow(mark,.black,5)
     }
@@ -149,7 +167,7 @@ final class MissionMenu:UIView {
         subtitle.isHidden=pause && !settings
         scroll.isHidden = !settings
         title.text=settings ? "НАСТРОЙКИ" : (pause ? "МЕНЮ" : "Я.Е.Ь.О.")
-        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.2"
+        subtitle.text=settings ? "ГРАФИКА" : "НОВОГОДНЯЯ СМЕНА    /    0.5.3"
         nav.arrangedSubviews.forEach{$0.removeFromSuperview()}
         if settings {
             let item=link(cameraTitle()){[weak self] in

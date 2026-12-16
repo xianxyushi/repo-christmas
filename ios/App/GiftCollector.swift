@@ -2,6 +2,7 @@ import UIKit
 import ARKit
 import Vision
 import CoreImage
+import ImageIO
 
 struct HuntPhoto: Codable {
     var id = UUID()
@@ -152,16 +153,23 @@ final class FigureFinder {
         let figures=photos.filter{$0.kind=="figure"}
         enabled = !figures.isEmpty
         queue.async {
-            self.exemplars=figures.compactMap{photo in
-                guard let image=UIImage(data:photo.jpeg)?.cgImage,let fp=self.feature(image) else{return nil}
-                return (photo.owner,photo.width,fp)
+            self.exemplars.removeAll()
+            for photo in figures {
+                guard let image=UIImage(data:photo.jpeg)?.cgImage else{continue}
+                // Raw camera crops are saved in sensor orientation. Rotating the
+                // iPhone to its other landscape side rotates the pixels by 180°.
+                for orientation in [CGImagePropertyOrientation.up, .down] {
+                    if let fp=self.feature(image,orientation:orientation) {
+                        self.exemplars.append((photo.owner,photo.width,fp))
+                    }
+                }
             }
         }
     }
-    private func feature(_ image:CGImage) -> VNFeaturePrintObservation? {
+    private func feature(_ image:CGImage,orientation:CGImagePropertyOrientation = .up) -> VNFeaturePrintObservation? {
         let request = VNGenerateImageFeaturePrintRequest()
         request.revision = VNGenerateImageFeaturePrintRequestRevision1
-        try? VNImageRequestHandler(cgImage:image).perform([request])
+        try? VNImageRequestHandler(cgImage:image,orientation:orientation,options:[:]).perform([request])
         return request.results?.first as? VNFeaturePrintObservation
     }
     func search(_ frame:ARFrame,seeds:[String:CGRect],allowed:Set<String>){
@@ -225,6 +233,19 @@ final class FigureFinder {
             }
             result[id]=pose
         }
+        // The sequence handler must learn the target from this exact buffer.
+        // On the next frame the object may already have left its original box.
+        func acquire(_ id:String,_ box:CGRect,_ width:Float)->Bool {
+            let track=Track(box:normalized(box),width:width,time:time)
+            do { try track.handler.perform([track.request],on:buffer) }
+            catch {return false}
+            guard let initial=track.request.results?.first as? VNDetectedObjectObservation,
+                  initial.confidence>=0.48 else{return false}
+            track.request.inputObservation=initial
+            tracks[id]=track
+            record(id,box,width)
+            return true
+        }
         for id in Array(tracks.keys) {
             guard let track=tracks[id],allowed.contains(id),time-track.timestamp<0.55 else{tracks[id]=nil;continue}
             do { try track.handler.perform([track.request],on:buffer) }
@@ -245,12 +266,9 @@ final class FigureFinder {
         let nearby=seeds.filter{allowed.contains($0.key) && tracks[$0.key]==nil && extent.contains($0.value) && $0.value.width>=18}.sorted{$0.key<$1.key}
         if !nearby.isEmpty {
             let (id,box)=nearby[cursor%nearby.count];cursor+=1
-            if match(box,owner:id) != nil {
-                let width=exemplars.first(where:{$0.0==id})?.1 ?? 0.08
-                tracks[id]=Track(box:normalized(box),width:width,time:time)
-                record(id,box,width)
-                return result
-            }
+            if match(box,owner:id) != nil,
+               let width=exemplars.first(where:{$0.0==id})?.1,
+               acquire(id,box,width) { return result }
         }
         guard exemplars.contains(where:{allowed.contains($0.0) && tracks[$0.0]==nil}) else{return result}
         let reduced=full.transformed(by:CGAffineTransform(scaleX:480/w,y:480/w))
@@ -261,9 +279,7 @@ final class FigureFinder {
             let box=pixels(observation.boundingBox),span=max(box.width,box.height)
             let square=CGRect(x:box.midX-span/2,y:box.midY-span/2,width:span,height:span)
             guard let (id,width,_)=match(square,owner:nil),tracks[id]==nil else{continue}
-            tracks[id]=Track(box:normalized(square),width:width,time:time)
-            record(id,square,width)
-            break
+            if acquire(id,square,width) {break}
         }
         return result
     }
